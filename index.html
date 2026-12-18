@@ -163,6 +163,24 @@ h2 { margin: 0 0 6px; font-size: 30px; color: var(--red); text-wrap: balance; }
 .run:focus-visible { outline: 3px solid var(--gold); outline-offset: 3px; }
 .unlock { margin: -8px 0 16px; font-size: 17px; font-weight: 700; color: var(--green); }
 .unlock.need { color: var(--muted); font-size: 15px; }
+.tilt-wrap[hidden], .tilt-note[hidden] { display: none; }
+.tilt {
+  font: inherit; font-size: 16px; font-weight: 700; color: var(--ink); cursor: pointer;
+  width: 100%; margin: -6px 0 16px; padding: 9px 12px;
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  background: var(--chip); border: 2px solid transparent; border-radius: 16px;
+  box-shadow: 0 3px 0 var(--chip-edge);
+}
+.tilt .sw { position: relative; flex-shrink: 0; width: 44px; height: 26px; border-radius: 999px; background: var(--chip-edge); transition: background 0.2s; }
+.tilt .sw::after {
+  content: ''; position: absolute; top: 3px; left: 3px; width: 20px; height: 20px; border-radius: 50%;
+  background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3); transition: transform 0.2s;
+}
+.tilt[aria-checked="true"] { background: var(--green-soft); border-color: var(--green); box-shadow: 0 3px 0 var(--green); }
+.tilt[aria-checked="true"] .sw { background: var(--green); }
+.tilt[aria-checked="true"] .sw::after { transform: translateX(18px); }
+.tilt:focus-visible { outline: 3px solid var(--gold); outline-offset: 3px; }
+.tilt-note { margin: -8px 0 16px; font-size: 14px; line-height: 1.3; color: var(--muted); }
 @media (prefers-reduced-motion: reduce) {
   #stars span, #combo { transition: none; }
 }
@@ -201,6 +219,10 @@ h2 { margin: 0 0 6px; font-size: 30px; color: var(--red); text-wrap: balance; }
         <button class="speed" id="speed-medium" data-speed="medium" role="radio" aria-checked="true"><span class="ico">🛷</span><b>Medium</b><small>Just right</small></button>
         <button class="speed" id="speed-fast" data-speed="fast" role="radio" aria-checked="false"><span class="ico">🚀</span><b>Fast</b><small>Super speedy</small></button>
       </div>
+      <div class="tilt-wrap" id="tilt-wrap" hidden>
+        <button class="tilt" id="tilt-btn" role="switch" aria-checked="false"><span>📱 Tilt to steer</span><span class="sw" aria-hidden="true"></span></button>
+        <p class="tilt-note" id="tilt-note" aria-live="polite" hidden></p>
+      </div>
       <p class="label" id="run-label">Pick a run</p>
       <div class="runs" id="runs" role="group" aria-labelledby="run-label"></div>
       <p class="keys">Keyboard: ← → to steer, Enter to start</p>
@@ -233,7 +255,7 @@ import * as THREE from 'three';
 //  Tunables
 // ============================================================
 const LANES = [-3.2, 0, 3.2];        // left, middle and right lanes
-const SLOPE = 0.35;                  // on average the hill drops this much for every unit you slide forward
+const SLOPE = 0.38;                  // on average the hill drops this much for every unit you slide forward
 const TRACK_HALF = 5.2;              // half the width of the groomed run
 const KNOCK_TIME = 1.1;              // seconds you're slowed down after a bump
 
@@ -502,10 +524,10 @@ const G = {
 // The hill: height of the run at any z (you slide towards -z, so it drops ahead).
 // Long waves make steep stretches and gentler ones, and short ones add little
 // bumps, but it never actually goes uphill.
-const hillWaves = (z) => 3.2 * Math.sin(z * 0.045) + 0.8 * Math.sin(z * 0.11 + 1);
+const hillWaves = (z) => 2.6 * Math.sin(z * 0.045) + 0.8 * Math.sin(z * 0.11 + 1);
 const heightAt = (z) => z * SLOPE + hillWaves(z) + 0.2 * Math.sin(z * 0.5);
 // Steepness at z (how far it drops per unit forward), without the small bumps, and with them.
-const steepAt = (z) => SLOPE + 0.144 * Math.cos(z * 0.045) + 0.088 * Math.cos(z * 0.11 + 1);
+const steepAt = (z) => SLOPE + 0.117 * Math.cos(z * 0.045) + 0.088 * Math.cos(z * 0.11 + 1);
 const slopeAt = (z) => steepAt(z) + 0.1 * Math.cos(z * 0.5);
 // Tilt that lays something flat on the slope at z.
 const tiltAt = (z) => -Math.atan(slopeAt(z));
@@ -1245,6 +1267,7 @@ function startGame(i = levelIdx, force = false) {
   state.tracked = !force && !testMode;     // test plays aren't counted
   if (state.tracked) track(`run-${i + 1}/${speedKey}/start`, `Started ${LEVEL.name} (${SPEEDS[speedKey].label})`);
   if (LEVEL.intro) { showHint(`Run ${i + 1}: ${LEVEL.intro}`); state.hintStep = 10; }
+  calibrateTilt();
   placeSledge();
   el.title.hidden = true;
   el.end.hidden = true;
@@ -1361,8 +1384,119 @@ canvas.addEventListener('pointermove', (e) => {
 canvas.addEventListener('pointerup', () => { touch = null; });
 canvas.addEventListener('pointercancel', () => { touch = null; });
 
+// ---------- Tilt to steer (phones) ----------
+// Turn the phone like a steering wheel. We work out which way gravity points
+// across the screen, so it works in landscape or portrait and however far back
+// you hold it. The angle when a run starts counts as straight ahead. Tilt past
+// TILT_IN and you move to that side's lane and stay there; come back within
+// TILT_OUT of straight and you return to the middle. Swipes and keys still work.
+const TILT_IN = 12, TILT_OUT = 6;      // degrees
+const tilt = {
+  on: false,
+  capable: 'DeviceOrientationEvent' in window && (matchMedia('(pointer: coarse)').matches || testMode),
+  needsAsk: typeof window.DeviceOrientationEvent?.requestPermission === 'function',   // iOS 13+
+  granted: false, listening: false, seen: false,
+  last: null, neutral: null, zone: 0, fake: 0,
+};
+const tiltEls = { wrap: document.getElementById('tilt-wrap'), btn: document.getElementById('tilt-btn'), note: document.getElementById('tilt-note') };
+
+function screenAngle() {
+  const a = screen.orientation?.angle ?? window.orientation ?? 0;
+  return ((a % 360) + 360) % 360;
+}
+// How far the phone is turned, in degrees: + when the right of the screen dips.
+function steerAngle(beta, gamma) {
+  const b = THREE.MathUtils.degToRad(beta), g = THREE.MathUtils.degToRad(gamma);
+  const gx = Math.sin(g) * Math.cos(b), gy = -Math.sin(b);      // gravity across the phone's face
+  const a = screenAngle();
+  // Which way is down and right on screen, in the phone's own x/y
+  const down = a === 90 ? [-1, 0] : a === 270 ? [1, 0] : a === 180 ? [0, 1] : [0, -1];
+  const right = [-down[1], down[0]];
+  const d = gx * down[0] + gy * down[1], r = gx * right[0] + gy * right[1];
+  if (Math.hypot(d, r) < 0.25) return null;                     // lying flat: no clear answer
+  return THREE.MathUtils.radToDeg(Math.atan2(r, d));
+}
+function onTilt(deg) {
+  if (deg === null) return;
+  tilt.seen = true;
+  tilt.last = deg;
+  if (!tilt.on || state.mode !== 'playing') return;
+  if (tilt.neutral === null) { tilt.neutral = deg; tilt.zone = 0; return; }
+  const s = ((deg - tilt.neutral + 540) % 360) - 180;
+  let z = tilt.zone;
+  if (z === 0) z = s > TILT_IN ? 1 : s < -TILT_IN ? -1 : 0;
+  else if (z * s < TILT_OUT) z = Math.abs(s) > TILT_IN ? Math.sign(s) : 0;   // back to the middle, or right over
+  if (z === tilt.zone) return;
+  tilt.zone = z;
+  if (state.lane !== 1 + z) { state.lane = 1 + z; sfx.swoosh(); }
+}
+function listenTilt() {
+  if (tilt.listening) return;
+  tilt.listening = true;
+  window.addEventListener('deviceorientation', (e) => {
+    if (e.beta != null && e.gamma != null) onTilt(steerAngle(e.beta, e.gamma));
+  });
+}
+// iPhones only allow motion sensors after asking, and only from a tap.
+async function askTilt() {
+  if (!tilt.needsAsk) tilt.granted = true;
+  else if (!tilt.granted) {
+    try { tilt.granted = (await DeviceOrientationEvent.requestPermission()) === 'granted'; } catch { tilt.granted = false; }
+  }
+  if (tilt.granted) listenTilt();
+  return tilt.granted;
+}
+function setTilt(on, note = '') {
+  tilt.on = on;
+  store.set('sledgerun.tilt', on ? '1' : '0');
+  tiltEls.btn.setAttribute('aria-checked', String(on));
+  tiltEls.note.textContent = note;
+  tiltEls.note.hidden = !note;
+}
+tiltEls.btn.addEventListener('click', async () => {
+  unlockAudio();
+  sfx.pick();
+  if (tilt.on) { setTilt(false); return; }
+  setTilt(true, 'Hold your phone however is comfy, then turn it like a steering wheel.');
+  if (!(await askTilt())) {
+    if (testMode) { setTilt(true, 'Test mode: no sensor, so hold Shift + ← or → to fake tilting.'); return; }
+    setTilt(false, "Tilting wasn't allowed, so swipe to steer instead. You can allow motion in your browser's settings.");
+    return;
+  }
+  // Nothing at all from the sensor means this device hasn't really got one.
+  setTimeout(() => {
+    if (tilt.on && !tilt.seen && !testMode) setTilt(false, "This device can't feel tilting, so swipe to steer instead.");
+  }, 1500);
+});
+screen.orientation?.addEventListener?.('change', () => { tilt.neutral = null; });
+window.addEventListener('orientationchange', () => { tilt.neutral = null; });
+tiltEls.wrap.hidden = !tilt.capable;
+if (tilt.capable && store.get('sledgerun.tilt', '0') === '1') {
+  setTilt(true);
+  if (!tilt.needsAsk) askTilt();         // iPhones ask again on the next tap (starting a run)
+}
+// Called as a run starts: straight ahead is however the phone is held right now.
+function calibrateTilt() {
+  if (!tilt.on) return;
+  if (tilt.needsAsk && !tilt.granted && !testMode) {
+    askTilt().then((ok) => { if (!ok) setTilt(false, "Tilting wasn't allowed, so swipe to steer instead."); });
+  }
+  tilt.neutral = tilt.last ?? (testMode ? 0 : null);
+  tilt.zone = 0;
+}
+
+window.addEventListener('keyup', (e) => {
+  if (tilt.fake && (e.code === 'ArrowLeft' || e.code === 'ArrowRight')) { tilt.fake = 0; onTilt(0); }
+});
 window.addEventListener('keydown', (e) => {
   if (e.repeat) return;
+  // Testing tilt without a phone (?test): hold Shift + ← or → to tilt 20°, let go to straighten up.
+  if (testMode && e.shiftKey && (e.code === 'ArrowLeft' || e.code === 'ArrowRight')) {
+    e.preventDefault();
+    tilt.fake = e.code === 'ArrowLeft' ? -20 : 20;
+    onTilt(tilt.fake);
+    return;
+  }
   // Testing shortcut: Shift + a number jumps straight into that run, even if it's locked.
   const n = /^Digit([1-9])$/.exec(e.code);
   if (e.shiftKey && n && Number(n[1]) <= LEVELS.length) {
@@ -1500,7 +1634,7 @@ function update(dt) {
 
   if (playing) {
     el.fill.style.width = `${Math.min(100, ((levelStartZ - state.z) / (levelStartZ - levelEndZ)) * 100)}%`;
-    if (state.hintStep === 0) { showHint('Swipe ← or → to steer'); state.hintStep = 1; }
+    if (state.hintStep === 0) { showHint(tilt.on ? '📱 Tilt your phone (or swipe) to steer' : 'Swipe ← or → to steer'); state.hintStep = 1; }
     else if (state.hintStep === 1 && state.lane !== 1) { showHint('Grab the ❄️ snowflakes, dodge the rocks!'); state.hintStep = 2; }
     else if (state.hintStep === 2 && (state.collected > 0 || state.time > 12)) { showHint(''); state.hintStep = 3; }
     else if (state.hintStep === 10 && state.time > 4.5) { showHint(''); state.hintStep = 3; }
@@ -1522,7 +1656,7 @@ placeSledge();
 frame();
 
 // Handy for debugging in the console.
-window.__game = { state, get obstacles() { return obstacles; }, get flakes() { return flakes; }, get level() { return levelIdx; }, LEVELS, startGame, setSpeed, showTitle, update, render: () => renderer.render(scene, camera), info: () => ({ ...renderer.info.render }) };
+window.__game = { state, get obstacles() { return obstacles; }, get flakes() { return flakes; }, get level() { return levelIdx; }, LEVELS, tilt, steerAngle, onTilt, startGame, setSpeed, showTitle, update, render: () => renderer.render(scene, camera), info: () => ({ ...renderer.info.render }) };
   </script>
 </body>
 </html>

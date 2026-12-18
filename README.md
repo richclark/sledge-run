@@ -11,9 +11,20 @@ Open `index.html` in a browser. There's nothing to build or install. The page lo
 | Action | Touch | Keyboard |
 |---|---|---|
 | Steer between the left, middle and right lanes | Swipe left or right | ← → (or A / D) |
+| Steer by tilting (phones, if switched on) | Turn the phone like a steering wheel: tilt and hold to stay in that side's lane, straighten up to come back to the middle | — |
 | Pick a speed on the start screen | Tap Easy, Medium or Fast | 1, 2, 3 |
 | Start a run | Tap its card | Enter or Space (replays the last run) |
 | **Testing:** play any run, even a locked one | Add `?test` to the address, e.g. `…/sledge-run/?test`, to unlock every run for that visit | Shift + the run's number (works on any screen, even mid-run) |
+| **Testing:** fake tilting without a phone | With `?test`, the tilt switch shows on desktop too and stays on without a sensor | Hold Shift + ← or → to tilt 20°, let go to straighten up |
+
+### Tilt to steer
+
+On phones and tablets a **Tilt to steer** switch appears on the start screen. Swipes and keys keep working alongside it, and the choice is remembered (`sledgerun.tilt`).
+
+- Switching it on asks for permission where the browser needs it (iPhones and iPads). If it's refused, or the device turns out to have no tilt sensor, the switch turns itself off and says to swipe instead.
+- It works out which way gravity points across the screen, so it works in landscape (either way round) or portrait, held upright or reclined. However you're holding the phone when a run starts counts as straight ahead.
+- Tilt more than 12° to move to that side's lane. Come back within 6° of straight to return to the middle. The gap stops it jittering. These are `TILT_IN` and `TILT_OUT` in `index.html`.
+- Real sensor input can only be checked on a phone.
 
 ## Scoring
 
@@ -43,7 +54,7 @@ The runs live in the `LEVELS` table in `index.html`. Anything a run doesn't set 
 | Run length | 380 | 520 | 650 |
 | Obstacle hit width | 1.0 | 1.15 | 1.25 |
 
-These live in the `SPEEDS` table near the top of the script. The hill's average steepness is `SLOPE`. The sledge goes about 12% faster on the steep stretches and 12% slower on the gentle ones.
+These live in the `SPEEDS` table near the top of the script. The hill's average steepness is `SLOPE` (0.38). The sledge goes about 12% faster on the steep stretches and 12% slower on the gentle ones.
 
 ## How it's built
 
