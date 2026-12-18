@@ -43,13 +43,15 @@ The runs live in the `LEVELS` table in `index.html`. Anything a run doesn't set 
 | Run length | 380 | 520 | 650 |
 | Obstacle hit width | 1.0 | 1.15 | 1.25 |
 
-These live in the `SPEEDS` table near the top of the script. The steepness of the hill is `SLOPE`.
+These live in the `SPEEDS` table near the top of the script. The hill's average steepness is `SLOPE`. The sledge goes about 12% faster on the steep stretches and 12% slower on the gentle ones.
 
 ## How it's built
 
 Everything is in `index.html`: plain HTML, CSS and JavaScript, using three.js for the 3D.
 
-- **The hill** is a long ground mesh that drops as you go (`heightAt(z)`), with a groomed run down the middle and snowy banks rising either side. The camera follows behind and above the sledge.
+- **The hill** is a long ground mesh that drops as you go (`heightAt(z)`), with a groomed run down the middle and snowy banks rising either side. Long waves make steeper and gentler stretches and short ones add little bumps, but it never goes uphill. The sledge tilts to match the slope under it.
+- **The camera** follows behind and above the sledge but keeps a nearly level gaze, so the run ahead visibly drops away below the horizon. It widens its view a little on the fast stretches.
+- **The backdrop** (`backdrop`) is a ring of mountains and a lit village in the valley far below. Like the sky, it travels with the camera so it reads as very far away, and the valley creeps up as you near the bottom. Red and blue posts along the edges of the run and closely spaced lamps show your speed.
 - **Models** are built in code from simple shapes, so there are no image or model files. The sledge and rider are a placeholder. Trees, lamps, snowmen and drifts are merged into single meshes and instanced, which keeps draw calls low on phones.
 - **Obstacles** (rocks and logs) are laid out in rows that never block all three lanes. Groups of three snowflakes sit between rows, in a lane that's clear at the next row.
 - **Effects** come from small shaders: the sky with its northern lights and snow glints. Soft shadows under things and pools of lamplight are cheap textured decals.
