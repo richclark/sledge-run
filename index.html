@@ -211,7 +211,7 @@ h2 { margin: 0 0 6px; font-size: 30px; color: var(--red); text-wrap: balance; }
       <ul class="howto">
         <li><b>👈 👉</b><span><strong>Swipe</strong> to steer between the three lanes</span></li>
         <li><b>❄️</b><span>Grab <strong>snowflakes</strong> in a row for bonus points</span></li>
-        <li><b>🪨</b><span>Dodge rocks and logs, or you'll slow right down</span></li>
+        <li><b>🪨</b><span>Dodge rocks, trees and animals, or you'll slow right down</span></li>
       </ul>
       <p class="label" id="speed-label">Choose your speed</p>
       <div class="speed-pick" role="radiogroup" aria-labelledby="speed-label">
@@ -270,18 +270,51 @@ const SPEEDS = {
 const BASE_LEVEL = {
   gap: 16,           // distance between rows of obstacles
   doubleChance: 0,   // chance a row blocks two lanes instead of one
-  logShare: 0.35,    // share of obstacles that are logs (the rest are rocks)
+  kinds: { rock: 0.65, log: 0.35 },   // what the obstacles are, by share (rock, log, stump, tree)
   flakeGroups: 10,   // groups of three snowflakes on the run
+  forest: 0,         // 0 to 1: how thick the trees are beside the run (and how much snow drops off them)
+  animals: 0,        // share of the gaps between rows where a bear or deer crosses
+  deerShare: 0.5,    // of those, how many are deer (the rest are bears)
+  rabbits: 0,        // rabbits by the run, roughly per 100 units
+  ramps: 0,          // snow ramps to jump off
+  ambient: 1.55,     // how bright the soft sky light is
   lampGap: 22, speedMul: 1, lengthMul: 1, intro: '',
   fog: [45, 125], snowN: 900, snowSize: 0.2, snowDrift: 0,
   sky: { top: 0x0a1433, mid: 0x1b2c63, horizon: 0x34488a, aurora: 0.32 },
+  skyEnd: null,      // if set, the sky fades to this by the bottom of the run
+  sections: null,    // if set, stretches of the run with their own settings: [{ to: 0..1 of the way down, ... }]
 };
 const LEVELS = [
   { name: 'Practice Hill', icon: '🌲' },
   { name: 'Rocky Run', icon: '🪨', gap: 12, doubleChance: 0.35, speedMul: 1.1, flakeGroups: 12,
     intro: 'More rocks and logs. Steer round them!',
     sky: { top: 0x06142a, mid: 0x0f3552, horizon: 0x2a6680, aurora: 0.55 } },
-].map((l) => ({ ...BASE_LEVEL, ...l }));
+  { name: 'Pine Forest', icon: '🌳', gap: 12, doubleChance: 0.3, speedMul: 1.1, flakeGroups: 12,
+    kinds: { tree: 0.45, stump: 0.35, log: 0.2 }, forest: 1, ambient: 0.95, lampGap: 18,
+    intro: 'Into the forest! Trees and stumps grow right in the run.',
+    fog: [20, 85], snowN: 700, snowSize: 0.18,
+    sky: { top: 0x050d18, mid: 0x0e2230, horizon: 0x1f3b45, aurora: 0.12 } },
+  { name: 'Wild Woods', icon: '🐻', gap: 13, doubleChance: 0.2, speedMul: 1.12, flakeGroups: 12,
+    kinds: { tree: 0.3, stump: 0.3, log: 0.2, rock: 0.2 }, forest: 0.6, animals: 0.6, deerShare: 0.45, rabbits: 4,
+    ambient: 1.35, intro: 'Bears and deer cross the run. Wait for a gap!',
+    fog: [30, 100], snowN: 800,
+    sky: { top: 0x120b2e, mid: 0x2e1f5c, horizon: 0x5b4682, aurora: 0.4 } },
+  { name: 'Big Mountain', icon: '🏔️', gap: 12, doubleChance: 0.3, speedMul: 1.15, lengthMul: 1.6, flakeGroups: 18,
+    ramps: 5, ambient: 1.7, intro: 'The big one! Hit the ramps and catch snowflakes in the air.',
+    fog: [40, 130], snowN: 600, snowSize: 0.18,
+    sky: { top: 0x101c45, mid: 0x3c3a78, horizon: 0x9c6f8f, aurora: 0.1 },
+    skyEnd: { top: 0x2a4a8a, mid: 0x8b74b0, horizon: 0xf4a77c, aurora: 0 },
+    // Down from the peaks, through the forest and the woods to the village.
+    sections: [
+      { to: 0.34, kinds: { rock: 0.6, log: 0.4 }, forest: 0 },
+      { to: 0.67, kinds: { tree: 0.4, stump: 0.35, log: 0.25 }, forest: 0.9 },
+      { to: 1, kinds: { tree: 0.25, stump: 0.25, log: 0.25, rock: 0.25 }, forest: 0.55, animals: 0.6, rabbits: 4, doubleChance: 0.2 },
+    ] },
+].map((l) => {
+  const lv = { ...BASE_LEVEL, ...l };
+  if (lv.sections) lv.sections = lv.sections.map((s) => ({ ...lv, ...s, sections: null }));
+  return lv;
+});
 let LEVEL = LEVELS[0];
 
 const store = {
@@ -333,7 +366,8 @@ scene.fog = new THREE.Fog(HORIZON, 45, 125);
 const camera = new THREE.PerspectiveCamera(60, 1, 0.1, 300);
 let baseFov = 60;                    // set by resize(); a little wider when you're going fast
 
-scene.add(new THREE.HemisphereLight(0xb9c8ff, 0x46508a, 1.55));
+const hemi = new THREE.HemisphereLight(0xb9c8ff, 0x46508a, 1.55);
+scene.add(hemi);
 const moonLight = new THREE.DirectionalLight(0xe2eaff, 1.5);
 moonLight.castShadow = true;
 moonLight.shadow.mapSize.set(1024, 1024);
@@ -877,6 +911,9 @@ const sfx = {
   collect: () => tone(1320, 0.1, { type: 'triangle', vol: 0.08, to: 1760 }),
   finish: () => [784, 988, 1175, 1568].forEach((f, i) => tone(f, 0.3, { type: 'triangle', vol: 0.12, when: i * 0.08 })),
   pick: () => tone(880, 0.08, { type: 'triangle', vol: 0.08 }),
+  jump: () => tone(330, 0.35, { type: 'sine', vol: 0.09, to: 880 }),
+  land: () => { tone(120, 0.18, { type: 'sine', vol: 0.12, to: 60 }); tone(2200, 0.08, { type: 'triangle', vol: 0.03 }); },
+  animal: () => { tone(220, 0.2, { type: 'triangle', vol: 0.08, to: 140 }); tone(520, 0.12, { type: 'sine', vol: 0.05, when: 0.08, to: 700 }); },
 };
 
 // ============================================================
@@ -949,6 +986,106 @@ const LOG_GEO = (() => {
   m.add(G.sphere, C.snow, 0, 0.05, 0.1, 0, 0, 0, 1.4, 0.18, 0.7);
   return m.build();
 })();
+const STUMP_GEO = (() => {
+  const m = new Merge();
+  m.add(new THREE.CylinderGeometry(0.5, 0.62, 0.75, 10), C.wood, 0, 0.37, 0).shade((t) => 0.55 + 0.45 * t);
+  m.add(new THREE.CylinderGeometry(0.44, 0.44, 0.02, 10), C.woodEnd, 0, 0.76, 0);
+  m.add(new THREE.SphereGeometry(1, 10, 4, 0, Math.PI * 2, 0, Math.PI / 2), C.snow, 0.05, 0.76, 0, 0, 0, 0, 0.36, 0.14, 0.32);
+  for (const a of [0.4, 2.3, 4.2]) {
+    m.add(new THREE.ConeGeometry(0.15, 0.55, 5), C.wood, Math.cos(a) * 0.55, 0.12, Math.sin(a) * 0.55, Math.sin(a) * 1.2, 0, -Math.cos(a) * 1.2);
+  }
+  m.add(G.sphere, C.snow, 0, 0.02, 0, 0, 0, 0, 1.0, 0.16, 1.0);
+  return m.build();
+})();
+// What each kind of obstacle looks like and what it says when you bump it.
+// `tall` ones drop snow off their branches as you pass.
+const OBSTACLES = {
+  rock: { geo: ROCK_GEO, label: 'Bump! A rock!', scale: [1, 1], spin: true },
+  log: { geo: LOG_GEO, label: 'Bump! A log!', scale: [1, 1], spin: false },
+  stump: { geo: STUMP_GEO, label: 'Bump! A stump!', scale: [0.9, 1.1], spin: true },
+  tree: { geo: TREE_GEOS[0], label: 'Bonk! A tree!', scale: [0.7, 0.85], spin: true, tall: true },
+};
+
+// Animals (Wild Woods). Friendly and cartoony, built facing +x, the way they walk.
+// Low-detail balls: there can be dozens of animals about.
+const LOW_SPHERE = new THREE.SphereGeometry(1, 9, 6);
+const BEAR_GEO = (() => {
+  const m = new Merge(), fur = 0x8a5a3b, light = 0xd9b48a, black = 0x222222;
+  m.add(LOW_SPHERE, fur, 0, 0.95, 0, 0, 0, 0, 0.95, 0.72, 0.68).shade((t) => 0.65 + 0.35 * t);
+  m.add(LOW_SPHERE, light, 0.5, 0.88, 0, 0, 0, 0, 0.42, 0.45, 0.5);                 // tummy
+  for (const lx of [-0.5, 0.45]) for (const lz of [-0.32, 0.32]) {
+    m.add(new THREE.CylinderGeometry(0.2, 0.22, 0.6, 8), fur, lx, 0.3, lz).shade((t) => 0.6 + 0.4 * t);
+  }
+  m.add(LOW_SPHERE, fur, 0.98, 1.48, 0, 0, 0, 0, 0.46);                              // head
+  m.add(LOW_SPHERE, light, 1.36, 1.38, 0, 0, 0, 0, 0.22, 0.17, 0.22);                // muzzle
+  m.add(LOW_SPHERE, black, 1.56, 1.44, 0, 0, 0, 0, 0.08);                            // nose
+  for (const s of [-1, 1]) {
+    m.add(LOW_SPHERE, black, 1.3, 1.6, s * 0.17, 0, 0, 0, 0.055);                    // eyes
+    m.add(LOW_SPHERE, fur, 0.86, 1.88, s * 0.3, 0, 0, 0, 0.15);                      // ears
+    m.add(LOW_SPHERE, light, 0.92, 1.88, s * 0.3, 0, 0, 0, 0.08);
+  }
+  m.add(new THREE.TorusGeometry(0.4, 0.1, 6, 16), 0xe53935, 0.72, 1.16, 0, 0, Math.PI / 2);   // scarf
+  m.add(G.bar, 0xe53935, 0.55, 0.92, 0.38, 0, 0, 0.25, 0.18, 0.45, 0.06);
+  m.add(LOW_SPHERE, light, -0.92, 1.0, 0, 0, 0, 0, 0.14);                            // tail
+  return m.build();
+})();
+const DEER_GEO = (() => {
+  const m = new Merge(), fur = 0xa0703f, light = 0xeadbbf, antler = 0xe0c9a6, black = 0x222222;
+  m.add(LOW_SPHERE, fur, 0, 1.15, 0, 0, 0, 0, 0.75, 0.38, 0.32).shade((t) => 0.65 + 0.35 * t);
+  m.add(LOW_SPHERE, light, 0, 1.02, 0, 0, 0, 0, 0.6, 0.26, 0.27);
+  m.add(new THREE.CylinderGeometry(0.1, 0.14, 0.6, 8), fur, 0.58, 1.5, 0, 0, 0, -0.5);
+  m.add(LOW_SPHERE, fur, 0.8, 1.82, 0, 0, 0, 0, 0.26, 0.2, 0.18);
+  m.add(LOW_SPHERE, light, 1.0, 1.77, 0, 0, 0, 0, 0.13, 0.1, 0.1);
+  m.add(LOW_SPHERE, black, 1.1, 1.78, 0, 0, 0, 0, 0.045);
+  for (const s of [-1, 1]) {
+    m.add(LOW_SPHERE, black, 0.88, 1.88, s * 0.12, 0, 0, 0, 0.04);
+    m.add(LOW_SPHERE, fur, 0.66, 1.97, s * 0.18, 0, 0, s * 0.6, 0.06, 0.13, 0.05);
+    m.add(new THREE.CylinderGeometry(0.025, 0.03, 0.45, 5), antler, 0.72, 2.18, s * 0.12, s * 0.25, 0, 0.15);
+    m.add(new THREE.CylinderGeometry(0.02, 0.02, 0.22, 5), antler, 0.82, 2.28, s * 0.15, 0, 0, -0.7);
+    for (const lx of [-0.45, 0.42]) m.add(new THREE.CylinderGeometry(0.05, 0.04, 0.95, 6), fur, lx, 0.5, s * 0.14);
+  }
+  for (const [x, z] of [[-0.25, 0.12], [0.05, -0.14], [0.3, 0.1], [-0.05, 0.16]]) m.add(LOW_SPHERE, 0xffffff, x, 1.42, z, 0, 0, 0, 0.05);
+  m.add(LOW_SPHERE, 0xffffff, -0.75, 1.28, 0, 0, 0, 0, 0.09);
+  return m.build();
+})();
+const RABBIT_GEO = (() => {
+  const m = new Merge(), fur = 0xf1f1f6;
+  m.add(LOW_SPHERE, fur, 0, 0.25, 0, 0, 0, 0, 0.28, 0.24, 0.22).shade((t) => 0.7 + 0.3 * t);
+  m.add(LOW_SPHERE, fur, 0.24, 0.45, 0, 0, 0, 0, 0.15);
+  for (const s of [-1, 1]) {
+    m.add(LOW_SPHERE, fur, 0.2, 0.68, s * 0.06, 0, 0, s * 0.15, 0.05, 0.16, 0.04);
+    m.add(LOW_SPHERE, 0x222222, 0.36, 0.48, s * 0.07, 0, 0, 0, 0.025);
+    m.add(LOW_SPHERE, fur, 0.05, 0.03, s * 0.1, 0, 0, 0, 0.14, 0.04, 0.06);
+  }
+  m.add(LOW_SPHERE, 0xf48fb1, 0.39, 0.44, 0, 0, 0, 0, 0.025);
+  m.add(LOW_SPHERE, 0xffffff, -0.27, 0.28, 0, 0, 0, 0, 0.08);
+  return m.build();
+})();
+const ANIMALS = {
+  bear: { geo: BEAR_GEO, speed: 1.7, wait: [0.6, 2], hitX: 1.25, label: 'Oops! Sorry, bear!' },
+  deer: { geo: DEER_GEO, speed: 5.5, wait: [1.5, 3.5], hitX: 1.0, label: 'Whoa! A deer!' },
+};
+const ANIMAL_EDGE = TRACK_HALF + 4;    // they wait among the trees this far out
+
+// Snow ramps (Big Mountain): a wedge across the whole run. You come up the
+// back of it and fly off the lip.
+const RAMP_L = 4.5, RAMP_H = 1.3, LAUNCH_V = 6.5, AIR_G = 30;
+const RAMP_GEO = (() => {
+  const s = new THREE.Shape();
+  s.moveTo(0, 0); s.lineTo(RAMP_L, 0); s.lineTo(0, RAMP_H); s.closePath();
+  const W = TRACK_HALF * 2;
+  const g = new THREE.ExtrudeGeometry(s, { depth: W, bevelEnabled: false }).rotateY(-Math.PI / 2).translate(W / 2, 0, 0);
+  const m = new Merge();
+  m.add(g, C.snow).shade((t) => 0.75 + 0.25 * t);
+  m.add(G.bar, 0xe53935, 0, RAMP_H - 0.08, 0.14, -Math.atan2(RAMP_H, RAMP_L), 0, 0, W, 0.06, 0.3);
+  for (const sx of [-1, 1]) {
+    m.add(new THREE.CylinderGeometry(0.06, 0.06, 2.2, 6), 0x37474f, sx * (TRACK_HALF + 0.35), 1.1, 0);
+    m.add(G.bar, 0xffc107, sx * (TRACK_HALF + 0.35), 1.95, 0.3, 0, 0, 0, 0.05, 0.4, 0.55);
+  }
+  return m.build();
+})();
+// Speed changes with the steepness under you: used by the game and to plan where jumps land.
+const steepMul = (z) => 0.75 + 0.25 * (steepAt(z) / SLOPE);
 
 // Collectible snowflake: three crossed bars with a bead on each tip.
 const FLAKE_GEO = (() => {
@@ -967,8 +1104,22 @@ const FLAKE_GEO = (() => {
 // ============================================================
 const world = new THREE.Group();
 scene.add(world);
-let obstacles = [], flakes = [];
+let obstacles = [], flakes = [], animals = [], rabbits = [], ramps = [], treeChunks = [];
+let rabbitMesh = null;
 let levelStartZ = 0, levelEndZ = 0, flakesTotal = 0;
+
+// The finale changes as you go down: `sections` override the run's settings
+// for each stretch, by how far down the hill it is (0 at the top, 1 at the finish).
+function levelAt(z) {
+  if (!LEVEL.sections) return LEVEL;
+  const p = (levelStartZ - z) / ((levelStartZ - levelEndZ) || 1);
+  return LEVEL.sections.find((s) => p <= s.to) ?? LEVEL.sections[LEVEL.sections.length - 1];
+}
+function pickKind(kinds) {
+  let r = Math.random() * Object.values(kinds).reduce((a, b) => a + b, 0);
+  for (const [k, w] of Object.entries(kinds)) if ((r -= w) <= 0) return k;
+  return Object.keys(kinds)[0];
+}
 
 // Ground height: the slope, rising into snowy banks beyond the run.
 function groundY(x, z) {
@@ -976,6 +1127,11 @@ function groundY(x, z) {
   if (ax < TRACK_HALF + 1) return b;
   const k = Math.min(1, (ax - TRACK_HALF - 1) / 10);
   return b + k * (1.5 + Math.sin(x * 0.33 + z * 0.12) * 0.8 + Math.sin(z * 0.27 - x * 0.21) * 0.5 + (ax - TRACK_HALF - 1) * 0.25);
+}
+// Extra height where a ramp lifts the run.
+function rampLift(z) {
+  for (const r of ramps) if (z >= r.z && z <= r.z + RAMP_L) return RAMP_H * (1 - (z - r.z) / RAMP_L);
+  return 0;
 }
 
 function disposeWorld() {
@@ -1026,52 +1182,149 @@ function addLamp(side, z, lists) {
   world.add(glow);
 }
 
-function makeObstacle(lane, z, kind) {
-  const m = new THREE.Mesh(kind === 'log' ? LOG_GEO : ROCK_GEO, VCOL);
-  m.position.set(LANES[lane], heightAt(z), z);
-  m.rotation.set(tiltAt(z), kind === 'rock' ? rand(0, 6) : rand(-0.12, 0.12), 0);
-  m.castShadow = m.receiveShadow = true;
-  world.add(m);
-  return { mesh: m, kind, lane, z, hit: false, shake: 0 };
+// Obstacles of each kind share one instanced mesh; this places one of them
+// (dx shakes it sideways after a bump).
+function setObstacleMatrix(o, dx = 0) {
+  _o.position.set(o.x + dx, heightAt(o.z), o.z); _o.rotation.set(tiltAt(o.z), o.ry, 0); _o.scale.setScalar(o.s); _o.updateMatrix();
+  o.im.setMatrixAt(o.i, _o.matrix);
+  o.im.instanceMatrix.needsUpdate = true;
+}
+function addObstacle(lane, z, kind) {
+  const k = OBSTACLES[kind];
+  obstacles.push({ kind, lane, z, x: LANES[lane], ry: k.spin ? rand(0, 6) : rand(-0.12, 0.12), s: rand(...k.scale),
+    hit: false, shake: 0, dropped: false });
+}
+function placeObstacles() {
+  for (const kind of Object.keys(OBSTACLES)) {
+    const list = obstacles.filter((o) => o.kind === kind);
+    if (!list.length) continue;
+    const im = own(new THREE.InstancedMesh(OBSTACLES[kind].geo, VCOL, list.length));
+    im.userData.owned = false;
+    im.castShadow = im.receiveShadow = true;
+    list.forEach((o, i) => { o.im = im; o.i = i; setObstacleMatrix(o); });
+    world.add(im);
+  }
 }
 
-function makeFlake(lane, z) {
+function setAnimalMatrix(a) {
+  const k = a.kind, moving = a.wait <= 0;
+  let y = groundY(a.x, a.z) + (a.jump > 0 ? Math.sin((a.jump / 0.4) * Math.PI) * 0.5 : 0);
+  if (k === 'deer' && moving) y += Math.abs(Math.sin(a.phase * 9)) * 0.55;      // bounding
+  _o.position.set(a.x, y, a.z);
+  _o.rotation.set(k === 'bear' && moving ? Math.sin(a.phase * 6) * 0.07 : 0, a.dir > 0 ? 0 : Math.PI, 0);   // bears waddle
+  _o.scale.setScalar(1);
+  _o.updateMatrix();
+  a.im.setMatrixAt(a.i, _o.matrix);
+}
+function placeAnimals() {
+  for (const kind of Object.keys(ANIMALS)) {
+    const list = animals.filter((a) => a.kind === kind);
+    if (!list.length) continue;
+    const im = own(new THREE.InstancedMesh(ANIMALS[kind].geo, VCOL, list.length));
+    im.userData.owned = false;
+    im.castShadow = true;
+    list.forEach((a, i) => { a.im = im; a.i = i; setAnimalMatrix(a); });
+    world.add(im);
+  }
+}
+
+function makeFlake(lane, z, h = 1.1) {
   const g = new THREE.Group();
-  g.position.set(LANES[lane], heightAt(z) + 1.1, z);
+  g.position.set(LANES[lane], heightAt(z) + h, z);
   const f = new THREE.Mesh(FLAKE_GEO, M.flake);
   g.add(f);
   const glow = own(new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex, color: 0xbfe9ff, transparent: true, opacity: 0.5, depthWrite: false })), true);
   glow.scale.set(2, 2, 1);
   g.add(glow);
   world.add(g);
-  return { group: g, lane, z, taken: false, passed: false };
+  return { group: g, lane, z, h, taken: false, passed: false };
+}
+
+// Where a jump off a ramp at rampZ goes: [z, height] every frame until it lands.
+function planJump(rampZ, baseSpeed) {
+  const path = [];
+  let z = rampZ, y = heightAt(rampZ) + RAMP_H, v = LAUNCH_V;
+  for (let i = 0; i < 400; i++) {
+    const dt = 1 / 60;
+    z -= baseSpeed * steepMul(z) * dt;
+    v -= AIR_G * dt; y += v * dt;
+    if (y <= heightAt(z)) break;
+    path.push([z, y]);
+  }
+  return path;
 }
 
 function buildLevel(cfg) {
   disposeWorld();
-  obstacles = []; flakes = [];
+  obstacles = []; flakes = []; animals = []; rabbits = []; ramps = []; treeChunks = [];
+  rabbitMesh = null;
 
   levelStartZ = 0;
   const firstZ = -40;
   const runLen = cfg.runLength * LEVEL.lengthMul;
   levelEndZ = levelStartZ - runLen;
+  const baseSpeed = cfg.speed * LEVEL.speedMul;
+
+  // Snow ramps, spread evenly down the run, each with its flight planned out.
+  for (let k = 1; k <= LEVEL.ramps; k++) {
+    const z = firstZ - ((runLen + firstZ - 40) * k) / (LEVEL.ramps + 1);
+    ramps.push({ z, path: planJump(z, baseSpeed) });
+  }
+  const nearRamp = (z) => ramps.some((r) => z < r.z + RAMP_L + 8 && z > r.z - 40);
 
   // Rows of obstacles, never blocking all three lanes.
   const rows = [];
-  for (let z = firstZ; z > levelEndZ + 20; z -= LEVEL.gap * rand(0.85, 1.15)) {
-    const blocked = [0, 1, 2].sort(() => Math.random() - 0.5).slice(0, Math.random() < LEVEL.doubleChance ? 2 : 1);
-    for (const lane of blocked) obstacles.push(makeObstacle(lane, z + rand(-1, 1), Math.random() < LEVEL.logShare ? 'log' : 'rock'));
+  for (let z = firstZ; z > levelEndZ + 20; z -= levelAt(z).gap * rand(0.85, 1.15)) {
+    if (nearRamp(z)) continue;
+    const lv = levelAt(z);
+    const blocked = [0, 1, 2].sort(() => Math.random() - 0.5).slice(0, Math.random() < lv.doubleChance ? 2 : 1);
+    for (const lane of blocked) addObstacle(lane, z + rand(-1, 1), pickKind(lv.kinds));
     rows.push({ z, blocked });
   }
-  // Snowflakes in the gaps between rows, in a lane that's clear at the next row.
-  for (let i = 0; i < LEVEL.flakeGroups && rows.length > 1; i++) {
-    const r = Math.min(rows.length - 2, Math.floor((i * (rows.length - 1)) / LEVEL.flakeGroups));
-    const next = rows[r + 1];
-    const lane = pick([0, 1, 2].filter((l) => !next.blocked.includes(l)));
-    const mid = (rows[r].z + next.z) / 2;
+  // Each ramp: two lanes blocked under the jump (you fly over them), and
+  // three snowflakes up high along the flight in one lane.
+  for (const r of ramps) {
+    const mid = r.path.length ? r.path[Math.floor(r.path.length / 2)][0] : r.z - 5;   // halfway through the flight
+    for (const lane of [0, 1, 2].sort(() => Math.random() - 0.5).slice(0, 2)) addObstacle(lane, mid, pickKind({ rock: 1, log: 1 }));
+    const lane = Math.floor(Math.random() * 3);
+    for (const t of [0.3, 0.5, 0.7]) {
+      const [z, y] = r.path[Math.floor(r.path.length * t)];
+      flakes.push(makeFlake(lane, z, y - heightAt(z) + 0.8));
+    }
+  }
+  rows.sort((a, b) => b.z - a.z);
+  // Snowflakes in the gaps between rows, in a lane that's clear at the next row
+  // (not where a ramp is). Animals cross in some of the other gaps.
+  const gaps = [];
+  for (let r = 0; r < rows.length - 1; r++) {
+    const a = rows[r].z, b = rows[r + 1].z;
+    if (!ramps.some((rp) => rp.z < a + 2 && rp.z > b - 40)) gaps.push({ a, b, next: rows[r + 1], used: false });
+  }
+  for (let i = 0; i < LEVEL.flakeGroups && gaps.length; i++) {
+    const g = gaps[Math.min(gaps.length - 1, Math.floor((i * gaps.length) / LEVEL.flakeGroups))];
+    if (g.used) continue;
+    g.used = true;
+    const lane = pick([0, 1, 2].filter((l) => !g.next.blocked.includes(l)));
+    const mid = (g.a + g.b) / 2;
     for (let k = 0; k < 3; k++) flakes.push(makeFlake(lane, mid + 2.2 - k * 2.2));
   }
+  for (const g of gaps) {
+    const mid = (g.a + g.b) / 2, lv = levelAt(mid);
+    if (g.used || !lv.animals || Math.random() >= lv.animals) continue;
+    const kind = Math.random() < lv.deerShare ? 'deer' : 'bear';
+    const dir = Math.random() < 0.5 ? -1 : 1;
+    animals.push({ kind, z: mid, x: rand(-ANIMAL_EDGE, ANIMAL_EDGE), dir, wait: 0, phase: rand(0, 6), cool: 0, jump: 0 });
+  }
   flakesTotal = flakes.length;
+  placeObstacles();
+  placeAnimals();
+  for (const r of ramps) {
+    const m = new THREE.Mesh(RAMP_GEO, VCOL);
+    m.position.set(0, heightAt(r.z), r.z);
+    m.rotation.x = tiltAt(r.z);
+    m.castShadow = m.receiveShadow = true;
+    world.add(m);
+  }
 
   // Snowy hillside with the groomed run down the middle.
   const len = runLen + 200;
@@ -1110,43 +1363,51 @@ function buildLevel(cfg) {
     world.add(banner);
   }
 
-  // Scenery: pine trees lining both sides, with snowmen, drifts and lamps beside the run.
+  // Scenery: pine trees lining both sides (closer and thicker in a forest),
+  // with snowmen, drifts, rabbits and lamps beside the run.
   const blobs = [], pools = [];
   const L = { lamps: [], pools };
-  const chunks = new Map(), snowmen = [], drifts = [];
-  const tree = (x, z) => {
+  const chunks = new Map(), snowmen = [], drifts = [], bunnies = [];
+  const tree = (x, z, small = false) => {
     const tz = z + rand(-2, 2);
     const v = Math.random() < 0.5 ? 0 : 1;
-    const key = `${v}:${Math.floor(tz / 60)}`;           // in chunks, so off-screen ones are skipped
-    if (!chunks.has(key)) chunks.set(key, { v, list: [] });
-    const sc = rand(0.8, 1.5);
+    const key = `${v}:${Math.floor(tz / 60)}`;           // in chunks, so far-off ones can be skipped
+    if (!chunks.has(key)) chunks.set(key, { v, z0: Math.floor(tz / 60) * 60, list: [] });
+    const sc = small ? rand(0.55, 0.85) : rand(0.8, 1.5);   // small ones close in, so they don't block the camera
     chunks.get(key).list.push([x, groundY(x, tz) - 0.1, tz, rand(0, 6), sc]);
     if (Math.abs(x) < 10) blobs.push([x, heightAt(tz) + 0.03, tz, 3.4 * sc, 3.4 * sc]);
   };
   for (let z = 20; z > levelEndZ - 90; z -= 5) {
+    const lv = levelAt(z), f = lv.forest;
     for (const s of [-1, 1]) {
       const r = Math.random;
-      if (r() < 0.8) tree(s * rand(7.2, 10), z);
-      if (r() < 0.8) tree(s * rand(10.5, 17), z);
-      if (r() < 0.7) tree(s * rand(18, 28), z);
+      if (r() < f * 0.9) tree(s * rand(6.6, 7.6), z, true);
+      if (r() < 0.8 + f * 0.2) tree(s * rand(7.6, 10), z);
+      if (r() < 0.8 + f * 0.2) tree(s * rand(10.5, 17), z);
+      if (r() < 0.7 + f * 0.3) tree(s * rand(18, 28), z);
       if (r() < 0.5) tree(s * rand(29, 40), z);
       const x = s * rand(TRACK_HALF + 1, 6.8);
-      if (r() < 0.07) snowmen.push([x, groundY(x, z), z, s > 0 ? -Math.PI / 2 : Math.PI / 2, rand(0.85, 1.05)]);
+      if (r() < lv.rabbits * 0.025) bunnies.push({ x: s * rand(6.2, 9), z: z + rand(-2, 2), ry: rand(0, 6), ph: rand(0, 6) });
+      else if (r() < 0.07 * (1 - f)) snowmen.push([x, groundY(x, z), z, s > 0 ? -Math.PI / 2 : Math.PI / 2, rand(0.85, 1.05)]);
       else if (r() < 0.12) drifts.push([x, groundY(x, z), z, rand(0, 6), rand(0.8, 1.2)]);
     }
   }
   for (let z = firstZ + 10, s = -1; z > levelEndZ - 40; z -= LEVEL.lampGap, s = -s) addLamp(s, z, L);
-  for (const o of obstacles) blobs.push([o.mesh.position.x, o.mesh.position.y + 0.03, o.z, 2.4, 2.4]);
+  for (const o of obstacles) blobs.push([o.x, heightAt(o.z) + 0.03, o.z, 2.4 * o.s, 2.4 * o.s]);
 
   const posts = [[], []];
   for (let z = 15, k = 0; z > levelEndZ - 60; z -= 6, k++) {
     for (const s of [-1, 1]) posts[k % 2].push([s * (TRACK_HALF + 0.15), heightAt(z), z, 0, 1]);
   }
   posts.forEach((list, i) => instanced(POST_GEOS[i], VCOL, list, { shadow: false }));
-  for (const { v, list } of chunks.values()) instanced(TREE_GEOS[v], VCOL, list, { tint: true });
+  for (const { v, z0, list } of chunks.values()) treeChunks.push({ mesh: instanced(TREE_GEOS[v], VCOL, list, { tint: true }), z0 });
   if (L.lamps.length) instanced(LAMP_GEO, VCOL, L.lamps);
   if (snowmen.length) instanced(SNOWMAN_GEO, VCOL, snowmen);
   if (drifts.length) instanced(DRIFT_GEO, VCOL, drifts, { shadow: false });
+  if (bunnies.length) {
+    rabbits = bunnies;
+    rabbitMesh = instanced(RABBIT_GEO, VCOL, bunnies.map((b) => [b.x, groundY(b.x, b.z), b.z, b.ry, 1]), { shadow: false });
+  }
   decals(blobs, BLOB_MAT);
   decals(pools, POOL_MAT);
 }
@@ -1156,7 +1417,7 @@ function buildLevel(cfg) {
 // ============================================================
 const state = {
   mode: 'title',            // 'title' | 'playing' | 'end'
-  lane: 1, z: 0, speed: 0, hitX: 1,
+  lane: 1, z: 0, speed: 0, hitX: 1, recoil: 0, air: false, airY: 0, airV: 0,
   score: 0, collected: 0, streak: 0, bestStreak: 0,
   knock: 0, time: 0, hintStep: 0, coast: 0, camY: null,
 };
@@ -1220,6 +1481,24 @@ function renderRuns() {
   });
 }
 
+// Fog, background and far-off things take on the colour of the air.
+function setHorizon(hz) {
+  scene.background.copy(hz);
+  scene.fog.color.copy(hz);
+  valleyMat.color.setHex(0xdfe7fb).lerp(hz, 0.4);
+  mountainMat.color.setHex(0xffffff).lerp(hz, 0.3);
+}
+// Big Mountain's sky brightens towards sunrise as you go down (p: 0 at the top, 1 at the finish).
+const _skyA = new THREE.Color(), _skyB = new THREE.Color();
+function fadeSky(p) {
+  const a = LEVEL.sky, b = LEVEL.skyEnd;
+  if (!b) return;
+  const t = Math.min(1, Math.max(0, p));
+  for (const k of ['top', 'mid', 'horizon']) skyMat.uniforms[k].value.copy(_skyA.setHex(a[k]).lerp(_skyB.setHex(b[k]), t));
+  skyMat.uniforms.uAur.value = a.aurora + (b.aurora - a.aurora) * t;
+  setHorizon(skyMat.uniforms.horizon.value);
+}
+
 function applyLevel(i) {
   levelIdx = i;
   LEVEL = LEVELS[i];
@@ -1229,12 +1508,8 @@ function applyLevel(i) {
   skyMat.uniforms.mid.value.setHex(sk.mid);
   skyMat.uniforms.horizon.value.setHex(sk.horizon);
   skyMat.uniforms.uAur.value = sk.aurora;
-  scene.background.setHex(sk.horizon);
-  scene.fog.color.setHex(sk.horizon);
-  // Far-off things take on the colour of the night air.
-  const hz = new THREE.Color(sk.horizon);
-  valleyMat.color.setHex(0xdfe7fb).lerp(hz, 0.4);
-  mountainMat.color.setHex(0xffffff).lerp(hz, 0.3);
+  setHorizon(new THREE.Color(sk.horizon));
+  hemi.intensity = LEVEL.ambient;
   snow.material.size = LEVEL.snowSize;
   snowGeo.setDrawRange(0, LEVEL.snowN);
   scene.fog.near = LEVEL.fog[0];
@@ -1262,7 +1537,7 @@ function startGame(i = levelIdx, force = false) {
   Object.assign(state, {
     mode: 'playing', lane: 1, z: levelStartZ, speed: cfg.speed * LEVEL.speedMul, hitX: cfg.hitX,
     score: 0, collected: 0, streak: 0, bestStreak: 0,
-    knock: 0, time: 0, hintStep: 0, camY: null,
+    knock: 0, time: 0, hintStep: 0, camY: null, recoil: 0, air: false,
   });
   state.tracked = !force && !testMode;     // test plays aren't counted
   if (state.tracked) track(`run-${i + 1}/${speedKey}/start`, `Started ${LEVEL.name} (${SPEEDS[speedKey].label})`);
@@ -1339,15 +1614,49 @@ function breakStreak() {
 }
 
 // Bumping into a rock or log: slow right down for a moment and lose the streak.
+// A lane is clear if nothing's in it close by.
+function laneClear(lane) {
+  const x = LANES[lane];
+  return !obstacles.some((o) => o.lane === lane && !o.hit && Math.abs(o.z - state.z) < 2.5) &&
+    !animals.some((a) => Math.abs(a.z - state.z) < 2.5 && Math.abs(a.x - x) < 1.6);
+}
+// A bump knocks you back (you slide uphill for a moment) and sideways into a
+// clear lane, so you can see it happen. `away` is the side to prefer.
+function knockAside(away) {
+  state.knock = KNOCK_TIME;
+  state.recoil = 10;
+  breakStreak();
+  const dirs = away ? [away, -away] : (Math.random() < 0.5 ? [-1, 1] : [1, -1]);
+  for (const d of dirs) {
+    const n = state.lane + d;
+    if (n >= 0 && n <= 2 && laneClear(n)) { state.lane = n; break; }
+  }
+}
 function bump(o) {
   o.hit = true;
   o.shake = 0.4;
-  state.knock = KNOCK_TIME;
-  breakStreak();
+  knockAside(0);
   const p = sledge.position.clone().add(new THREE.Vector3(0, 1.5, 0));
-  popup(o.kind === 'log' ? 'Bump! A log!' : 'Bump! A rock!', p.clone().add(new THREE.Vector3(0, 0.6, 0)), 'bad');
+  popup(OBSTACLES[o.kind].label, p.clone().add(new THREE.Vector3(0, 0.6, 0)), 'bad');
   emit(p, { n: 14, speed: 3.5, color: 0xe3f2fd, additive: false, alpha: 0.9, size: 0.8 });
+  if (OBSTACLES[o.kind].tall) dropSnow(o, 18);
   sfx.hit();
+}
+function bumpAnimal(a) {
+  a.cool = 2.5;
+  a.jump = 0.4;                         // a startled little hop
+  a.wait = 0;
+  knockAside(Math.sign(sledge.position.x - a.x) || 1);
+  const p = sledge.position.clone().add(new THREE.Vector3(0, 1.5, 0));
+  popup(ANIMALS[a.kind].label, p.clone().add(new THREE.Vector3(0, 0.6, 0)), 'bad');
+  emit(p, { n: 12, speed: 3, color: 0xe3f2fd, additive: false, alpha: 0.9, size: 0.8 });
+  sfx.animal();
+}
+// Snow sliding off a tree's branches.
+function dropSnow(o, n = 6) {
+  o.dropped = true;
+  emit(new THREE.Vector3(o.x, heightAt(o.z) + 3.2 * o.s, o.z),
+    { n, speed: 1.2, up: 0.3, spread: 1.4, size: 0.5, endSize: 0.9, life: 1.1, gravity: 5, color: 0xffffff, additive: false, alpha: 0.85 });
 }
 
 function collect(f) {
@@ -1532,30 +1841,55 @@ function update(dt) {
   const playing = state.mode === 'playing';
   if (state.mode === 'end') state.coast *= Math.exp(-1.3 * dt);   // glide to a stop past the finish
   state.knock = Math.max(0, state.knock - dt);
+  state.recoil *= Math.exp(-6 * dt);
   const slow = 1 - 0.7 * (state.knock / KNOCK_TIME);
   // Faster down the steep stretches, a bit slower on the gentle ones.
-  const steep = 0.75 + 0.25 * (steepAt(state.z) / SLOPE);
-  const speed = playing ? state.speed * slow * steep : state.mode === 'end' ? state.coast : 0;
+  const steep = steepMul(state.z);
+  // Just after a bump the recoil pushes you back up the hill for a moment.
+  const speed = playing ? Math.max(-4, state.speed * slow * steep - state.recoil) : state.mode === 'end' ? state.coast : 0;
   const dz = -speed * dt;
   const prevGround = heightAt(state.z);
+  const prevZ = state.z;
   state.z += dz;
   const ground = heightAt(state.z);
+  // Snow ramps lift you up their slope; off the lip you fly, then land.
+  const lift = rampLift(state.z);
+  if (!state.air && playing) {
+    const r = ramps.find((rp) => prevZ >= rp.z && state.z < rp.z);
+    if (r) {
+      Object.assign(state, { air: true, airY: heightAt(r.z) + RAMP_H, airV: LAUNCH_V });
+      sfx.jump();
+      emit(new THREE.Vector3(sledge.position.x, state.airY, state.z), { n: 10, speed: 2, up: 1, size: 0.6, color: 0xffffff, additive: false, alpha: 0.8 });
+    }
+  }
+  if (state.air) {
+    state.airV -= AIR_G * dt;
+    state.airY += state.airV * dt;
+    if (state.airY <= ground) {
+      state.air = false;
+      sfx.land();
+      emit(new THREE.Vector3(sledge.position.x, ground + 0.1, state.z), { n: 16, speed: 3, up: 0.8, size: 0.7, color: 0xffffff, additive: false, alpha: 0.85 });
+    }
+  }
+  const sledgeY = state.air ? state.airY : ground + lift;
 
   // Sledge motion: glide between lanes, lean into the turn, wobble after a bump
   const tx = LANES[state.lane];
   sledge.position.x += (tx - sledge.position.x) * Math.min(1, dt * 10);
   sledge.position.z = state.z;
-  sledge.position.y = ground + Math.abs(Math.sin(state.knock * 9)) * 0.35 * (state.knock / KNOCK_TIME);
+  sledge.position.y = sledgeY + Math.abs(Math.sin(state.knock * 9)) * 0.35 * (state.knock / KNOCK_TIME);
   sledgeBody.rotation.z = (sledge.position.x - tx) * 0.12 + Math.sin(state.knock * 20) * 0.15 * (state.knock / KNOCK_TIME);
   sledgeBody.rotation.y = (sledge.position.x - tx) * 0.08;
   rider.rotation.z = (sledge.position.x - tx) * 0.1;
-  sledge.rotation.x = tiltAt(state.z);           // nose down the slope, over every bump
+  // Nose down the slope, over every bump; up the ramp, then pitching over in the air.
+  sledge.rotation.x = state.air ? THREE.MathUtils.clamp(Math.atan2(state.airV, 14), -0.6, 0.35)
+    : lift > 0 ? Math.atan2(RAMP_H, RAMP_L) : tiltAt(state.z);
 
   // Camera: behind and above, drifting a little toward the sledge's lane. It
   // keeps a nearly level gaze (only slightly down), so the run ahead visibly
   // drops away below the horizon, more so on the steep stretches.
   const camZ = state.z + 9;
-  const camWant = Math.max(ground + 5.2, heightAt(camZ) + 1.6);
+  const camWant = Math.max(ground + 5.2, heightAt(camZ) + 1.6, sledge.position.y + 3);
   state.camY = state.camY === null ? camWant : state.camY + (camWant - state.camY) * Math.min(1, dt * 5);
   camera.position.set(sledge.position.x * 0.4, state.camY, camZ);
   camTarget.set(sledge.position.x * 0.55, state.camY - 8.5, state.z - 24);
@@ -1564,7 +1898,9 @@ function update(dt) {
   const fov = baseFov + (playing ? 6 * THREE.MathUtils.clamp((steep * slow - 0.88) / 0.22, 0, 1) : 0);
   if (Math.abs(fov - camera.fov) > 0.05) { camera.fov += (fov - camera.fov) * Math.min(1, dt * 3); camera.updateProjectionMatrix(); }
   sky.position.set(camera.position.x, camera.position.y - 2, camera.position.z);
-  updateBackdrop(playing ? (levelStartZ - state.z) / (levelStartZ - levelEndZ) : state.mode === 'end' ? 1 : 0);
+  const progress = playing ? (levelStartZ - state.z) / (levelStartZ - levelEndZ) : state.mode === 'end' ? 1 : 0;
+  updateBackdrop(progress);
+  fadeSky(progress);
   for (const c of clouds) {
     c.position.x += c.userData.v * dt;
     if (c.position.x > 140) c.position.x = -140;
@@ -1585,6 +1921,7 @@ function update(dt) {
   }
 
   // Moonlight (and its shadow box) follows the sledge
+  hemi.intensity = levelAt(state.z).ambient;
   moonLight.position.set(sledge.position.x - 5, ground + 16, state.z + 1);
   moonLight.target.position.set(sledge.position.x, ground - 1, state.z - 6);
 
@@ -1604,28 +1941,74 @@ function update(dt) {
   snowGeo.attributes.position.needsUpdate = true;
 
   // Spray of snow from the runners while sliding
-  if (speed > 2 && Math.random() < dt * 30) {
+  if (speed > 2 && !state.air && Math.random() < dt * 30) {
     emit(new THREE.Vector3(sledge.position.x + rand(-0.5, 0.5), ground + 0.1, state.z + 1.1),
       { n: 1, speed: 1.2, up: 1.5, size: 0.35, life: 0.45, color: 0xffffff, additive: false, alpha: 0.7 });
   }
 
-  // Obstacles: bump into them, and give a little shake when hit
+  // In the air you sail over everything.
+  const grounded = sledge.position.y - ground < 0.9;
+  // Obstacles: bump into them, and give a little shake when hit. Trees drop
+  // snow off their branches as you go past.
   for (const o of obstacles) {
     if (o.shake > 0) {
       o.shake = Math.max(0, o.shake - dt);
-      o.mesh.position.x = LANES[o.lane] + Math.sin(o.shake * 60) * o.shake * 0.25;
+      setObstacleMatrix(o, Math.sin(o.shake * 60) * o.shake * 0.25);
     }
-    if (playing && !o.hit && state.knock <= 0 &&
-      Math.abs(o.z - state.z) < 1.0 && Math.abs(LANES[o.lane] - sledge.position.x) < state.hitX) bump(o);
+    if (OBSTACLES[o.kind].tall && !o.dropped && o.z > state.z - 3 && o.z < state.z + 4) dropSnow(o);
+    if (playing && grounded && !o.hit && state.knock <= 0 &&
+      Math.abs(o.z - state.z) < 1.0 && Math.abs(o.x - sledge.position.x) < state.hitX) bump(o);
   }
+  // In a forest, now and then a branch ahead lets go of its snow.
+  const lv = levelAt(state.z);
+  if (lv.forest > 0 && Math.random() < dt * 3 * lv.forest) {
+    const z = state.z - rand(8, 35), x = (Math.random() < 0.5 ? -1 : 1) * rand(6.8, 10);
+    emit(new THREE.Vector3(x, groundY(x, z) + rand(2.5, 4.5), z),
+      { n: 4, speed: 0.8, up: 0.2, spread: 1.2, size: 0.5, endSize: 0.8, life: 1.3, gravity: 4, color: 0xffffff, additive: false, alpha: 0.8 });
+  }
+
+  // Animals wander across the run, wait among the trees, then come back.
+  // Only the ones near you are moved; the rest stand still out of sight.
+  const moved = new Set();
+  for (const a of animals) {
+    if (a.z > state.z + 15 || a.z < state.z - 90) continue;
+    const k = ANIMALS[a.kind];
+    a.cool = Math.max(0, a.cool - dt);
+    a.jump = Math.max(0, a.jump - dt);
+    if (a.wait > 0) a.wait -= dt;
+    else {
+      a.phase += dt;
+      a.x += a.dir * k.speed * dt;
+      if (Math.abs(a.x) > ANIMAL_EDGE) { a.x = Math.sign(a.x) * ANIMAL_EDGE; a.dir = -a.dir; a.wait = rand(...k.wait); }
+    }
+    setAnimalMatrix(a);
+    moved.add(a.im);
+    if (playing && grounded && a.cool <= 0 && state.knock <= 0 &&
+      Math.abs(a.z - state.z) < 1.0 && Math.abs(a.x - sledge.position.x) < k.hitX) bumpAnimal(a);
+  }
+  for (const im of moved) im.instanceMatrix.needsUpdate = true;
+  // Rabbits hop on the spot by the run.
+  if (rabbitMesh) {
+    for (let i = 0; i < rabbits.length; i++) {
+      const b = rabbits[i];
+      if (b.z > state.z + 15 || b.z < state.z - 70) continue;
+      const hop = Math.max(0, Math.sin(state.time * 5 + b.ph));
+      _o.position.set(b.x, groundY(b.x, b.z) + hop * 0.35, b.z); _o.rotation.set(0, b.ry + Math.sin(state.time * 0.7 + b.ph) * 0.8, 0); _o.scale.setScalar(1); _o.updateMatrix();
+      rabbitMesh.setMatrixAt(i, _o.matrix);
+    }
+    rabbitMesh.instanceMatrix.needsUpdate = true;
+  }
+  // Skip drawing trees far behind or far ahead (phones like fewer draw calls).
+  for (const c of treeChunks) c.mesh.visible = c.z0 < state.z + 70 && c.z0 + 60 > state.z - 200;
 
   // Snowflakes: spin, collect, and a missed one breaks the streak
   for (const f of flakes) {
     if (f.taken) continue;
     f.group.rotation.y += dt * 3;
-    f.group.position.y = heightAt(f.z) + 1.1 + Math.sin(state.time * 3 + f.z) * 0.12;
+    f.group.position.y = heightAt(f.z) + f.h + Math.sin(state.time * 3 + f.z) * 0.12;
     if (!playing) continue;
-    if (Math.abs(f.z - state.z) < 1.3 && Math.abs(LANES[f.lane] - sledge.position.x) < 1.2) collect(f);
+    if (Math.abs(f.z - state.z) < 1.3 && Math.abs(LANES[f.lane] - sledge.position.x) < 1.2 &&
+      Math.abs(f.group.position.y - (sledge.position.y + 1.1)) < 1.4) collect(f);
     else if (!f.passed && f.z > state.z + 1.5) { f.passed = true; if (state.streak) breakStreak(); }
   }
 
@@ -1656,7 +2039,7 @@ placeSledge();
 frame();
 
 // Handy for debugging in the console.
-window.__game = { state, get obstacles() { return obstacles; }, get flakes() { return flakes; }, get level() { return levelIdx; }, LEVELS, tilt, steerAngle, onTilt, startGame, setSpeed, showTitle, update, render: () => renderer.render(scene, camera), info: () => ({ ...renderer.info.render }) };
+window.__game = { state, get obstacles() { return obstacles; }, get flakes() { return flakes; }, get animals() { return animals; }, get ramps() { return ramps; }, get rabbits() { return rabbits; }, levelAt, get level() { return levelIdx; }, LEVELS, tilt, steerAngle, onTilt, startGame, setSpeed, showTitle, update, render: () => renderer.render(scene, camera), info: () => ({ ...renderer.info.render }) };
   </script>
 </body>
 </html>

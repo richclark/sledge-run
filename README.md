@@ -1,8 +1,8 @@
 # Sledge Run
 
-A snowy sledging game for 8–12 year olds. You whizz down a hill on a wooden sledge at night, steering between three lanes to grab snowflakes and dodge rocks and logs. It's built for phones but works on desktop too.
+A snowy sledging game for 8–12 year olds. You whizz down a hill on a wooden sledge at night, steering between three lanes to grab snowflakes and dodge rocks, logs, trees and animals. It's built for phones but works on desktop too.
 
-This is an early base: one short practice run and one harder run, with placeholder models, ready for proper sledging features to be built on top.
+There are five runs, from a gentle practice hill to a big mountain with ramps to jump off. The models are still simple placeholders.
 
 ## Play
 
@@ -30,7 +30,7 @@ On phones and tablets a **Tilt to steer** switch appears on the start screen. Sw
 
 - Snowflake: 10 points
 - Snowflakes in a row raise a multiplier, up to ×4. Missing one, or bumping into something, resets it
-- Bumping into a rock or log slows you right down for a second
+- Bumping into anything knocks you back up the hill for a moment, shoves you sideways into a clear lane, and slows you right down for a second
 - At the bottom of the hill you get 0–3 stars, based on how many snowflakes you caught (40%, 70% and 90%)
 
 There's no game over partway through: every run can be finished.
@@ -41,10 +41,25 @@ You unlock the next run by getting at least 1 star on the one before, at any spe
 
 | Run | Idea |
 |---|---|
-| 1. Practice Hill | One rock or log in each row, plenty of room between rows. |
-| 2. Rocky Run | Rows come closer together, some block two lanes, and you go 10% faster. |
+| Run | Idea | Look |
+|---|---|---|
+| 1. Practice Hill | One rock or log in each row, plenty of room between rows. | Starry night, northern lights. |
+| 2. Rocky Run | Rows come closer together, some block two lanes, and you go 10% faster. | Deep teal night, brighter northern lights. |
+| 3. Pine Forest | Small pine trees and stumps grow right in the run. Snow drops off the branches as you pass. | Dark and moody: thick trees close to the run, dim light, close fog. |
+| 4. Wild Woods | Friendly bears lumber slowly across the run and deer bound across quickly, then wait among the trees and come back. Rabbits hop by the edges. | Purple twilight. |
+| 5. Big Mountain | The finale: 60% longer and 15% faster. Five snow ramps launch you over obstacles, with snowflakes up in the air. It starts with rocks and logs, goes through the forest, then the woods with animals, and finishes at the village. | Dawn: the sky turns pink and gold as you go down. |
 
-The runs live in the `LEVELS` table in `index.html`. Anything a run doesn't set comes from `BASE_LEVEL`: the gap between obstacle rows, the chance a row blocks two lanes, the share of logs, the number of snowflake groups, lamp spacing, the sky colours, fog and snowfall.
+The runs live in the `LEVELS` table in `index.html`. Anything a run doesn't set comes from `BASE_LEVEL`:
+
+- `gap` and `doubleChance`: the gap between obstacle rows, and the chance a row blocks two lanes
+- `kinds`: what the obstacles are, by share (`rock`, `log`, `stump`, `tree`)
+- `forest`: 0 to 1, how thick the trees are beside the run and how often snow drops off them
+- `animals`, `deerShare` and `rabbits`: how many gaps between rows have a bear or deer crossing, how many of those are deer, and rabbits per 100 units or so
+- `ramps`: how many snow ramps there are
+- `flakeGroups`, `lampGap`, `speedMul` and `lengthMul`
+- `sky`, `fog`, `ambient` (how bright the soft sky light is) and snowfall
+- `skyEnd`: a sky to fade to by the bottom of the run
+- `sections`: stretches of the run with their own settings, by how far down they are. Big Mountain uses these.
 
 ## Speeds
 
@@ -63,8 +78,11 @@ Everything is in `index.html`: plain HTML, CSS and JavaScript, using three.js fo
 - **The hill** is a long ground mesh that drops as you go (`heightAt(z)`), with a groomed run down the middle and snowy banks rising either side. Long waves make steeper and gentler stretches and short ones add little bumps, but it never goes uphill. The sledge tilts to match the slope under it.
 - **The camera** follows behind and above the sledge but keeps a nearly level gaze, so the run ahead visibly drops away below the horizon. It widens its view a little on the fast stretches.
 - **The backdrop** (`backdrop`) is a ring of mountains and a lit village in the valley far below. Like the sky, it travels with the camera so it reads as very far away, and the valley creeps up as you near the bottom. Red and blue posts along the edges of the run and closely spaced lamps show your speed.
-- **Models** are built in code from simple shapes, so there are no image or model files. The sledge and rider are a placeholder. Trees, lamps, snowmen and drifts are merged into single meshes and instanced, which keeps draw calls low on phones.
-- **Obstacles** (rocks and logs) are laid out in rows that never block all three lanes. Groups of three snowflakes sit between rows, in a lane that's clear at the next row.
+- **Models** are built in code from simple shapes, so there are no image or model files. The sledge and rider are a placeholder. Trees, lamps, snowmen and drifts are merged into single meshes and instanced, which keeps draw calls low on phones. Trees far behind or ahead aren't drawn.
+- **Obstacles** (rocks, logs, stumps and trees) are laid out in rows that never block all three lanes. Groups of three snowflakes sit between rows, in a lane that's clear at the next row. Each kind of obstacle is one instanced mesh.
+- **Animals** cross in gaps between rows that have no snowflakes. Each kind (bear, deer) is one instanced mesh, and only the ones near you are moved each frame. After a bump an animal hops and won't bump you again for a moment.
+- **Ramps** are planned when the run is built: the game works out each jump's flight at your speed, puts two obstacles under the middle of it and three snowflakes along it. You can't hit anything while you're well off the ground.
+- **Bumps** push the sledge back and into the nearest clear lane, so you can see what happened. Hitting an animal pushes you away from it.
 - **Effects** come from small shaders: the sky with its northern lights and snow glints. Soft shadows under things and pools of lamplight are cheap textured decals.
 - **Sound effects** are synthesised with the Web Audio API.
 - **Stars, best scores, and the last speed and run you picked** are saved in the browser's `localStorage` (keys start with `sledgerun.`).
