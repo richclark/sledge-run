@@ -277,6 +277,8 @@ const BASE_LEVEL = {
   deerShare: 0.5,    // of those, how many are deer (the rest are bears)
   rabbits: 0,        // rabbits by the run, roughly per 100 units
   ramps: 0,          // snow ramps to jump off
+  bumps: 0.45,       // share of the gaps between rows with a set of little snow bumps to hop over
+  bigBumps: 0.15,    // of those, how many are one big bump that gives proper air
   ambient: 1.55,     // how bright the soft sky light is
   lampGap: 22, speedMul: 1, lengthMul: 1, intro: '',
   fog: [45, 125], snowN: 900, snowSize: 0.2, snowDrift: 0,
@@ -285,7 +287,7 @@ const BASE_LEVEL = {
   sections: null,    // if set, stretches of the run with their own settings: [{ to: 0..1 of the way down, ... }]
 };
 const LEVELS = [
-  { name: 'Practice Hill', icon: '🌲' },
+  { name: 'Practice Hill', icon: '🌲', bumps: 0.35, bigBumps: 0 },
   { name: 'Rocky Run', icon: '🪨', gap: 12, doubleChance: 0.35, speedMul: 1.1, flakeGroups: 12,
     intro: 'More rocks and logs. Steer round them!',
     sky: { top: 0x06142a, mid: 0x0f3552, horizon: 0x2a6680, aurora: 0.55 } },
@@ -300,7 +302,7 @@ const LEVELS = [
     fog: [30, 100], snowN: 800,
     sky: { top: 0x120b2e, mid: 0x2e1f5c, horizon: 0x5b4682, aurora: 0.4 } },
   { name: 'Big Mountain', icon: '🏔️', gap: 12, doubleChance: 0.3, speedMul: 1.15, lengthMul: 1.6, flakeGroups: 18,
-    ramps: 5, ambient: 1.7, intro: 'The big one! Hit the ramps and catch snowflakes in the air.',
+    ramps: 5, bumps: 0.5, bigBumps: 0.3, ambient: 1.7, intro: 'The big one! Hit the ramps and catch snowflakes in the air.',
     fog: [40, 130], snowN: 600, snowSize: 0.18,
     sky: { top: 0x101c45, mid: 0x3c3a78, horizon: 0x9c6f8f, aurora: 0.1 },
     skyEnd: { top: 0x2a4a8a, mid: 0x8b74b0, horizon: 0xf4a77c, aurora: 0 },
@@ -447,7 +449,11 @@ class Merge {
   constructor() { this.parts = []; }
   add(geo, color, x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0, sx = 1, sy = sx, sz = sx) {
     _o.position.set(x, y, z); _o.rotation.set(rx, ry, rz); _o.scale.set(sx, sy, sz); _o.updateMatrix();
-    this.parts.push({ geo, color: new THREE.Color(color), m: _o.matrix.clone(), shade: null });
+    return this.addMatrix(geo, color, _o.matrix);
+  }
+  // Same, with a ready-made transform. A null colour keeps the geometry's own vertex colours.
+  addMatrix(geo, color, m) {
+    this.parts.push({ geo, color: color === null ? null : new THREE.Color(color), m: m.clone(), shade: null });
     return this;
   }
   // Baked shading for the part just added: fn(t) gets 0 at the part's bottom and 1 at its top,
@@ -475,9 +481,11 @@ class Merge {
       const cnt = g.attributes.position.count;
       pos.set(g.attributes.position.array, o * 3);
       nor.set(g.attributes.normal.array, o * 3);
+      const own = c ? null : g.attributes.color;
       for (let i = 0; i < cnt; i++) {
         const k = f ? f[i] : 1;
-        col[(o + i) * 3] = c.r * k; col[(o + i) * 3 + 1] = c.g * k; col[(o + i) * 3 + 2] = c.b * k;
+        const r = own ? own.getX(i) : c.r, gg = own ? own.getY(i) : c.g, b = own ? own.getZ(i) : c.b;
+        col[(o + i) * 3] = r * k; col[(o + i) * 3 + 1] = gg * k; col[(o + i) * 3 + 2] = b * k;
       }
       o += cnt;
       g.dispose();
@@ -752,7 +760,7 @@ snow.frustumCulled = false;          // the points move with the camera, so thei
 scene.add(snow);
 
 // ============================================================
-//  The sledge and its rider (placeholder built from simple shapes)
+//  The sledge and its rider (built from simple shapes)
 // ============================================================
 function mesh(geo, mat, x = 0, y = 0, z = 0) {
   const m = new THREE.Mesh(geo, mat);
@@ -768,6 +776,7 @@ const sledge = new THREE.Group();     // follows the slope
 const sledgeBody = new THREE.Group(); // leans and wobbles
 sledge.add(sledgeBody);
 const rider = new THREE.Group();
+let riderParts;
 {
   const b = sledgeBody;
   // Wooden deck: three slats on two cross bars
@@ -779,44 +788,201 @@ const rider = new THREE.Group();
     for (const z of [-0.6, 0.65]) b.add(mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.32, 6), M.runner, x, 0.2, z));
   }
 
-  // Rider, sitting up with legs stretched forward
   const r = rider;
+  // The rider: a kid in a bobble hat and puffy jacket, sitting up with their
+  // legs out in front and the rope in their mittens. The body is one merged
+  // mesh; the arms, pompom and scarf ends move, so they're separate.
+  const RC = {
+    skin: 0xffd2b0, cheek: 0xff8f8f, hair: 0x7b4a2a, eye: 0x2b1d16, mouth: 0xb03a3a,
+    coat: 0x1f8ef0, coatDark: 0x146ccc, trim: 0xf6efe4, trousers: 0x2b3a8f, trousersDark: 0x1f2a6e,
+    boot: 0x6b3f22, sole: 0x3a2414, hat: 0xe53935, hatStripe: 0xfafafa, mitten: 0xe53935,
+    scarfA: 0xffc21a, scarfB: 0xe53935,
+  };
+  const V = (x, y, z) => new THREE.Vector3(x, y, z);
+  const one = V(1, 1, 1);
+  // A capsule from a to b: limbs and sleeves.
+  const limb = (m, a, b, r, color) => {
+    const d = b.clone().sub(a), len = d.length();
+    const q = new THREE.Quaternion().setFromUnitVectors(V(0, 1, 0), d.normalize());
+    m.addMatrix(new THREE.CapsuleGeometry(r, len, 6, 14), color, new THREE.Matrix4().compose(a.clone().add(b).multiplyScalar(0.5), q, one));
+    return m;
+  };
+  const sph = (r, w = 18, h = 14, ...cut) => new THREE.SphereGeometry(r, w, h, ...cut);
+
+  const body = new Merge();
+  // Seat and legs, in padded snow trousers
+  body.add(roundedBox(0.6, 0.28, 0.56, 0.12, 2), RC.trousers, 0, 0.64, 0.3).shade((t) => 0.8 + 0.2 * t);
   for (const s of [-1, 1]) {
-    const leg = mesh(new THREE.CapsuleGeometry(0.12, 0.6, 4, 10), M.trousers, s * 0.17, 0.62, -0.25);
-    leg.rotation.x = Math.PI / 2;
-    r.add(leg);
-    const boot = mesh(G.sphere, M.black, s * 0.17, 0.66, -0.72);
-    boot.scale.set(0.14, 0.14, 0.18);
-    r.add(boot);
+    const hip = V(s * 0.15, 0.66, 0.18), knee = V(s * 0.17, 0.8, -0.3), ankle = V(s * 0.18, 0.66, -0.68);
+    limb(body, hip, knee, 0.14, RC.trousers);
+    limb(body, knee, ankle, 0.13, RC.trousers);
+    body.add(sph(0.15, 12, 10), RC.trousersDark, knee.x, knee.y + 0.01, knee.z, 0, 0, 0, 1, 0.9, 1);   // knee patch
+    // Boots with a furry cuff, toes up
+    body.add(new THREE.CylinderGeometry(0.15, 0.15, 0.09, 16), RC.trim, s * 0.18, 0.67, -0.66, 1.25, 0, 0);
+    body.add(roundedBox(0.24, 0.3, 0.24, 0.1, 2), RC.boot, s * 0.18, 0.72, -0.8, -0.15, 0, 0).shade((t) => 0.75 + 0.25 * t);
+    body.add(roundedBox(0.26, 0.32, 0.06, 0.03, 1), RC.sole, s * 0.18, 0.71, -0.93, -0.15, 0, 0);
   }
-  r.add(mesh(new THREE.CapsuleGeometry(0.3, 0.35, 6, 14), M.coat, 0, 1.0, 0.28));
-  const scarf = mesh(new THREE.TorusGeometry(0.22, 0.08, 8, 18), M.scarf, 0, 1.36, 0.26);
-  scarf.rotation.x = Math.PI / 2;
-  r.add(scarf);
-  r.add(tube([[0.12, 1.34, 0.46], [0.2, 1.15, 0.6], [0.28, 1.0, 0.72]], 0.06, M.scarf, 8));
-  r.add(mesh(new THREE.SphereGeometry(0.25, 16, 12), M.skin, 0, 1.66, 0.24));
-  const hat = mesh(new THREE.ConeGeometry(0.25, 0.42, 16), M.hat, 0, 1.94, 0.28);
-  hat.rotation.x = 0.25;
-  r.add(hat);
-  const brim = mesh(new THREE.TorusGeometry(0.24, 0.07, 8, 20), M.white, 0, 1.78, 0.25);
-  brim.rotation.x = Math.PI / 2;
-  r.add(brim);
-  r.add(mesh(new THREE.SphereGeometry(0.1, 12, 10), M.white, 0, 2.16, 0.36));
+
+  // Puffy jacket: a rounded body, leaning back a little, with quilted bands
+  const jacket = new Merge();
+  const prof = [[0, 0], [0.3, 0.01], [0.37, 0.12], [0.39, 0.26], [0.37, 0.42], [0.3, 0.55], [0.17, 0.63], [0, 0.65]].map(([r, y]) => new THREE.Vector2(r, y));
+  jacket.add(new THREE.LatheGeometry(prof, 24), RC.coat).shade((t) => 0.72 + 0.28 * t);
+  for (const [y, r] of [[0.14, 0.375], [0.3, 0.385], [0.45, 0.355]]) {
+    jacket.add(new THREE.TorusGeometry(r, 0.035, 6, 28), RC.coatDark, 0, y, 0, Math.PI / 2, 0, 0);
+  }
+  jacket.add(new THREE.TorusGeometry(0.36, 0.06, 8, 28), RC.coatDark, 0, 0.03, 0, Math.PI / 2, 0, 0);   // hem
+  jacket.add(G.bar, RC.trim, 0, 0.32, -0.385, 0, 0, 0, 0.035, 0.6, 0.02);                              // zip
+  // Hood bunched up at the back, with a fur trim
+  jacket.add(sph(0.2, 16, 12), RC.coat, 0, 0.6, 0.2, 0, 0, 0, 1.25, 0.6, 0.85);
+  jacket.add(new THREE.TorusGeometry(0.19, 0.06, 8, 20), RC.trim, 0, 0.66, 0.24, 1.9, 0, 0, 1.2, 1, 1);
+  body.addMatrix(jacket.build(), null, new THREE.Matrix4().compose(V(0, 0.7, 0.3), new THREE.Quaternion().setFromEuler(new THREE.Euler(0.12, 0, 0)), V(1, 1, 0.82)));
+
+  // Head and face
+  const HEAD = V(0, 1.64, 0.25), HR = 0.3;
+  const onFace = (yaw, pitch, out = 0) => V(Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), -Math.cos(yaw) * Math.cos(pitch)).multiplyScalar(HR + out).add(HEAD);
+  body.add(sph(HR, 24, 18), RC.skin, HEAD.x, HEAD.y, HEAD.z);
   for (const s of [-1, 1]) {
-    const eye = mesh(G.sphere, M.black, s * 0.09, 1.7, 0.02);
-    eye.scale.setScalar(0.035);
-    r.add(eye);
-    const arm = mesh(new THREE.CapsuleGeometry(0.09, 0.42, 4, 10), M.coat, s * 0.36, 1.05, -0.05);
-    arm.rotation.set(1.0, 0, -s * 0.2);
+    const e = onFace(s * 0.33, 0.0, -0.01);
+    body.add(sph(0.045, 10, 8), RC.eye, e.x, e.y, e.z, 0, 0, 0, 1, 1.25, 0.7);
+    const g = onFace(s * 0.33 + 0.05, 0.05, 0.02);
+    body.add(sph(0.014, 6, 5), 0xffffff, g.x, g.y, g.z);
+    const c = onFace(s * 0.55, -0.12, -0.02);
+    body.add(sph(0.07, 12, 8), RC.cheek, c.x, c.y, c.z, 0, -s * 0.55, 0, 1, 0.75, 0.4);
+  }
+  const nose = onFace(0, -0.05, 0.02);
+  body.add(sph(0.05, 10, 8), 0xffb08a, nose.x, nose.y, nose.z);
+  const mouth = onFace(0, -0.27, -0.005);
+  body.add(new THREE.TorusGeometry(0.07, 0.016, 6, 12, Math.PI), RC.mouth, mouth.x, mouth.y, mouth.z, 0.25, 0, Math.PI);
+  // Hair: round the back and sides under the hat, and a fringe
+  body.add(sph(HR + 0.03, 22, 12, -0.5, Math.PI + 1.0, 1.0, 1.15), RC.hair, HEAD.x, HEAD.y - 0.01, HEAD.z + 0.01);
+  for (const [yaw, pitch, r] of [[-0.45, 0.42, 0.08], [-0.15, 0.48, 0.09], [0.15, 0.48, 0.085], [0.45, 0.42, 0.08], [-0.8, 0.2, 0.08], [0.8, 0.2, 0.08]]) {
+    const h = onFace(yaw, pitch, -0.02);
+    body.add(sph(r, 10, 8), RC.hair, h.x, h.y, h.z, 0, 0, 0, 1.2, 0.8, 0.8);
+  }
+  // Bobble hat: a knitted dome with a white stripe and a thick folded cuff
+  const HAT = HEAD.clone().add(V(0, 0.14, 0.03));
+  body.add(sph(HR + 0.03, 24, 12, 0, Math.PI * 2, 0, Math.PI / 2), RC.hat, HAT.x, HAT.y, HAT.z, 0, 0, 0, 1, 1.2, 1).shade((t) => 0.8 + 0.2 * t);
+  body.add(sph(HR + 0.045, 24, 4, 0, Math.PI * 2, 0.62, 0.3), RC.hatStripe, HAT.x, HAT.y, HAT.z, 0, 0, 0, 1, 1.2, 1);
+  body.add(new THREE.TorusGeometry(HR + 0.02, 0.075, 10, 32), RC.trim, HAT.x, HAT.y + 0.02, HAT.z, Math.PI / 2, 0, 0);
+  // Scarf wrapped round the neck, in stripes
+  for (let k = 0; k < 2; k++) {
+    body.add(new THREE.TorusGeometry(0.2, 0.09, 10, 24), k ? RC.scarfB : RC.scarfA, 0, 1.33 + k * 0.08, 0.3, Math.PI / 2 + 0.12, 0, k * 0.4, 1, 1, 0.9 - k * 0.12);
+  }
+  body.add(sph(0.1, 10, 8), RC.scarfA, 0.04, 1.32, 0.52, 0, 0, 0, 1.2, 1, 0.8);   // the knot at the back
+
+  const R = new THREE.MeshLambertMaterial({ vertexColors: true });
+  r.add(new THREE.Mesh(body.build(), R));
+
+  // Pompom on a springy pivot at the top of the hat
+  const pomPivot = new THREE.Group();
+  pomPivot.position.set(HAT.x, HAT.y + (HR + 0.03) * 1.2 - 0.03, HAT.z);
+  const pomGeo = new THREE.IcosahedronGeometry(0.14, 3);
+  {
+    const p = pomGeo.attributes.position, nm = pomGeo.attributes.normal, v = V(0, 0, 0);
+    for (let i = 0; i < p.count; i++) {
+      v.fromBufferAttribute(p, i);
+      const n = 1 + 0.1 * Math.sin(v.x * 61 + v.y * 37) * Math.sin(v.z * 53 - v.y * 29);   // fluffy
+      p.setXYZ(i, v.x * n, v.y * n, v.z * n);
+      v.normalize();
+      nm.setXYZ(i, v.x, v.y, v.z);                    // soft, round shading
+    }
+  }
+  const pom = new THREE.Mesh(pomGeo, lam(0xffffff));
+  pom.position.y = 0.11;
+  pomPivot.add(pom);
+  r.add(pomPivot);
+
+  // Arms: each swings from the shoulder, so they can go up in the air on a jump
+  const arms = [], hands = [];
+  for (const s of [-1, 1]) {
+    const arm = new THREE.Group();
+    arm.position.set(s * 0.34, 1.2, 0.27);
+    const m = new Merge();
+    const elbow = V(s * 0.08, -0.26, -0.27), wrist = V(-s * 0.06, -0.3, -0.6);
+    limb(m, V(0, 0, 0), elbow, 0.11, RC.coat);
+    limb(m, elbow, wrist, 0.1, RC.coat);
+    m.add(new THREE.TorusGeometry(0.085, 0.035, 6, 14), RC.coatDark, wrist.x * 0.9, wrist.y * 0.97, wrist.z * 0.9, 0.5, 0, 0);
+    m.add(sph(0.11, 14, 10), RC.mitten, wrist.x, wrist.y - 0.02, wrist.z - 0.08, 0, 0, 0, 1, 1.05, 1.2);
+    m.add(sph(0.05, 8, 6), RC.mitten, wrist.x - s * 0.08, wrist.y + 0.04, wrist.z - 0.06, 0, 0, 0, 1, 1.3, 1);   // thumb
+    arm.add(new THREE.Mesh(m.build(), R));
+    const hand = new THREE.Object3D();
+    hand.position.set(wrist.x, wrist.y - 0.02, wrist.z - 0.1);
+    arm.add(hand);
     r.add(arm);
-    r.add(mesh(new THREE.SphereGeometry(0.1, 10, 8), M.hat, s * 0.32, 0.86, -0.36));
+    arms.push(arm);
+    hands.push(hand);
   }
-  // The rope from the curled runners to the rider's mittens
-  r.add(tube([[-0.5, 0.52, -1.15], [-0.32, 0.86, -0.4], [0, 0.8, -0.5], [0.32, 0.86, -0.4], [0.5, 0.52, -1.15]], 0.02, M.rope, 30));
+
+  // Scarf ends trailing out behind: chains of short striped pieces that flap
+  const tails = [];
+  for (const s of [-1, 1]) {
+    let parent = r;
+    const segs = [];
+    for (let k = 0; k < 6; k++) {
+      const seg = new THREE.Group();
+      if (k === 0) seg.position.set(s * 0.07, 1.3, 0.54);
+      else seg.position.z = 0.12;
+      const pm = new Merge().add(roundedBox(0.15 - k * 0.006, 0.035, 0.13, 0.015, 1), k % 2 ? RC.scarfB : RC.scarfA, 0, 0, 0.06);
+      if (k === 5) for (let f = -2; f <= 2; f++) pm.add(G.bar, RC.scarfA, f * 0.03, 0, 0.16, 0, 0, 0, 0.012, 0.012, 0.08);   // fringe
+      seg.add(new THREE.Mesh(pm.build(), R));
+      parent.add(seg);
+      parent = seg;
+      segs.push(seg);
+    }
+    tails.push(segs);
+  }
+
+  // The rope from the curled runners to the mittens. Its pieces follow the hands each frame.
+  const ropeMat = M.rope, ropeGeo = new THREE.CylinderGeometry(0.022, 0.022, 1, 6);
+  const rope = Array.from({ length: 4 }, () => { const m = new THREE.Mesh(ropeGeo, ropeMat); b.add(m); return m; });
+  riderParts = { arms, hands, pomPivot, tails, rope, pom: { a: 0, v: 0 } };
   b.add(r);
   b.traverse((o) => { if (o.isMesh) o.castShadow = true; });
 }
 scene.add(sledge);
+
+// Moves the rider's arms, pompom, scarf and rope. `air` is 0 on the ground and
+// rises towards 1 the longer you're flying.
+const _ha = new THREE.Vector3(), _hb = new THREE.Vector3(), _rq = new THREE.Vector3(), _ry = new THREE.Vector3(0, 1, 0);
+const ROPE_ENDS = [new THREE.Vector3(-0.5, 0.52, -1.15), new THREE.Vector3(0.5, 0.52, -1.15)];
+function animateRider(dt, { speed, air, knock, landed, time }) {
+  const P = riderParts;
+  const flail = knock > 0 ? Math.sin(time * 30) * knock : 0;
+  P.arms.forEach((arm, i) => {
+    const s = i ? 1 : -1;
+    const up = air * (1.35 + 0.12 * Math.sin(time * 9 + i * 2));      // arms up on a jump
+    arm.rotation.x += (up + flail * 0.8 * s - arm.rotation.x) * Math.min(1, dt * 12);
+    arm.rotation.z += (-s * 0.45 * air - arm.rotation.z) * Math.min(1, dt * 12);
+  });
+  rider.rotation.x = -0.12 * air + landed * 0.12 * Math.sin(time * 26);
+  // Pompom: a spring that's blown back by the wind and jolted by landings
+  const pm = P.pom, rest = -0.35 - Math.min(0.6, speed * 0.03) - air * 0.3;
+  pm.v += ((rest - pm.a) * 120 - pm.v * 9) * dt;
+  pm.a += pm.v * dt;
+  P.pomPivot.rotation.x = -pm.a * 0.6 + landed * 0.4 * Math.sin(time * 30);
+  P.pomPivot.rotation.z = Math.sin(time * 5.3) * 0.08;
+  // Scarf ends: lifted out behind by the wind, flapping faster when you're quick
+  const wind = Math.min(1, Math.abs(speed) / 14) + air * 0.4;
+  P.tails.forEach((segs, i) => segs.forEach((seg, k) => {
+    seg.rotation.x = (k ? 0.22 : 0.45) * (1.1 - wind) + Math.sin(time * (8 + 8 * wind) - k * 0.9 + i * 1.7) * (0.12 + 0.25 * wind) * (0.4 + k * 0.12);
+    seg.rotation.y = Math.sin(time * 6 - k * 0.7 + i) * 0.12 * wind + (i ? 0.12 : -0.12) * (k === 0);
+  }));
+  // Rope: runner → mitten → (sagging middle) → mitten → runner
+  sledge.updateMatrixWorld(true);
+  P.hands[0].getWorldPosition(_ha); sledgeBody.worldToLocal(_ha);
+  P.hands[1].getWorldPosition(_hb); sledgeBody.worldToLocal(_hb);
+  const mid = _ha.clone().add(_hb).multiplyScalar(0.5);
+  mid.y -= 0.12 * (1 - air);
+  const pts = [ROPE_ENDS[0], _ha, mid, _hb, ROPE_ENDS[1]];
+  P.rope.forEach((m, k) => {
+    const a = pts[k], b = pts[k + 1];
+    _rq.subVectors(b, a);
+    const len = _rq.length();
+    m.position.addVectors(a, b).multiplyScalar(0.5);
+    m.quaternion.setFromUnitVectors(_ry, _rq.divideScalar(len || 1));
+    m.scale.set(1, len, 1);
+  });
+}
 
 // ============================================================
 //  Particles (sparkles and snow sprays)
@@ -912,6 +1078,8 @@ const sfx = {
   finish: () => [784, 988, 1175, 1568].forEach((f, i) => tone(f, 0.3, { type: 'triangle', vol: 0.12, when: i * 0.08 })),
   pick: () => tone(880, 0.08, { type: 'triangle', vol: 0.08 }),
   jump: () => tone(330, 0.35, { type: 'sine', vol: 0.09, to: 880 }),
+  hop: () => tone(420, 0.16, { type: 'sine', vol: 0.06, to: 760 }),
+  thud: () => tone(140, 0.1, { type: 'sine', vol: 0.07, to: 80 }),
   land: () => { tone(120, 0.18, { type: 'sine', vol: 0.12, to: 60 }); tone(2200, 0.08, { type: 'triangle', vol: 0.03 }); },
   animal: () => { tone(220, 0.2, { type: 'triangle', vol: 0.08, to: 140 }); tone(520, 0.12, { type: 'sine', vol: 0.05, when: 0.08, to: 700 }); },
 };
@@ -1084,6 +1252,13 @@ const RAMP_GEO = (() => {
   }
   return m.build();
 })();
+// Snow bumps: smooth humps right across the run. Go over the top and you hop
+// into the air, higher the faster you're going. Small ones come in sets of up
+// to three; a big one gives proper air (and a few points).
+const BUMPS = { small: { h: 0.4, l: 2.6 }, big: { h: 0.8, l: 3.6 } };
+const BUMP_PITCH = 3.6;              // from one small bump's top to the next
+const BUMP_MAX_V = 5.5;              // the fastest hop up off a bump
+const bumpShape = (u) => 0.5 - 0.5 * Math.cos(u * Math.PI * 2);   // 0..1..0 over the bump
 // Speed changes with the steepness under you: used by the game and to plan where jumps land.
 const steepMul = (z) => 0.75 + 0.25 * (steepAt(z) / SLOPE);
 
@@ -1104,7 +1279,7 @@ const FLAKE_GEO = (() => {
 // ============================================================
 const world = new THREE.Group();
 scene.add(world);
-let obstacles = [], flakes = [], animals = [], rabbits = [], ramps = [], treeChunks = [];
+let obstacles = [], flakes = [], animals = [], rabbits = [], ramps = [], bumps = [], treeChunks = [];
 let rabbitMesh = null;
 let levelStartZ = 0, levelEndZ = 0, flakesTotal = 0;
 
@@ -1132,6 +1307,21 @@ function groundY(x, z) {
 function rampLift(z) {
   for (const r of ramps) if (z >= r.z && z <= r.z + RAMP_L) return RAMP_H * (1 - (z - r.z) / RAMP_L);
   return 0;
+}
+
+// The bump under z, if any, and how far over it you are (0 at its uphill foot, 1 at the far foot).
+function bumpAt(z) {
+  for (const b of bumps) if (z <= b.z + b.l / 2 && z >= b.z - b.l / 2) return [b, (b.z + b.l / 2 - z) / b.l];
+  return null;
+}
+function bumpLift(z) {
+  const hit = bumpAt(z);
+  return hit ? hit[0].h * bumpShape(hit[1]) : 0;
+}
+// How steeply the bump under z rises (+) or falls (-) as you go downhill.
+function bumpRise(z) {
+  const hit = bumpAt(z);
+  return hit ? hit[0].h * (Math.PI * 2 / hit[0].l) * Math.sin(hit[1] * Math.PI * 2) * 0.5 : 0;
 }
 
 function disposeWorld() {
@@ -1256,7 +1446,7 @@ function planJump(rampZ, baseSpeed) {
 
 function buildLevel(cfg) {
   disposeWorld();
-  obstacles = []; flakes = []; animals = []; rabbits = []; ramps = []; treeChunks = [];
+  obstacles = []; flakes = []; animals = []; rabbits = []; ramps = []; bumps = []; treeChunks = [];
   rabbitMesh = null;
 
   levelStartZ = 0;
@@ -1314,7 +1504,23 @@ function buildLevel(cfg) {
     const kind = Math.random() < lv.deerShare ? 'deer' : 'bear';
     const dir = Math.random() < 0.5 ? -1 : 1;
     animals.push({ kind, z: mid, x: rand(-ANIMAL_EDGE, ANIMAL_EDGE), dir, wait: 0, phase: rand(0, 6), cool: 0, jump: 0 });
+    g.animal = true;
   }
+  // Snow bumps in some of the gaps animals don't cross. They start a couple of
+  // units past a row and stop well short of the next, so you land before it
+  // (obstacles sit up to 1 unit either side of their row).
+  for (const g of gaps) {
+    const len = g.a - g.b, lv = levelAt((g.a + g.b) / 2);
+    if (g.animal || Math.random() >= lv.bumps) continue;
+    if (len >= 11 && Math.random() < lv.bigBumps) {
+      bumps.push({ ...BUMPS.big, z: g.a - 2 - BUMPS.big.l / 2, big: true });
+      continue;
+    }
+    const n = Math.min(3, Math.floor((len - 4) / BUMP_PITCH));
+    for (let k = 0; k < n; k++) bumps.push({ ...BUMPS.small, z: g.a - 2 - BUMPS.small.l / 2 - k * BUMP_PITCH, big: false });
+  }
+  bumps.sort((a, b) => b.z - a.z);
+  for (const f of flakes) f.h += bumpLift(f.z);          // snowflakes float over the bumps too
   flakesTotal = flakes.length;
   placeObstacles();
   placeAnimals();
@@ -1324,6 +1530,29 @@ function buildLevel(cfg) {
     m.rotation.x = tiltAt(r.z);
     m.castShadow = m.receiveShadow = true;
     world.add(m);
+  }
+  // All the bumps in one mesh, shaped to the hill, fading out at the edges of the run.
+  if (bumps.length) {
+    const m = new Merge();
+    for (const b of bumps) {
+      const g = new THREE.PlaneGeometry(TRACK_HALF * 2, b.l, 16, 14).rotateX(-Math.PI / 2).translate(0, 0, b.z);
+      const p = g.attributes.position, col = new Float32Array(p.count * 3), c = new THREE.Color(0xdfe7fb), dip = new THREE.Color(0x98a9e2), top = new THREE.Color(0xffffff);
+      for (let i = 0; i < p.count; i++) {
+        const x = p.getX(i), z = p.getZ(i);
+        const edge = 1 - THREE.MathUtils.smoothstep(Math.abs(x), TRACK_HALF - 1.1, TRACK_HALF - 0.05);
+        const k = bumpShape((b.z + b.l / 2 - z) / b.l) * edge;
+        p.setY(i, heightAt(z) + 0.03 + b.h * k);
+        // A bluish dip round the foot of each bump makes its shape easy to read at night.
+        const t = c.clone().lerp(dip, (1 - k) * 0.9 * edge * Math.min(1, k * 5 + 0.3)).lerp(top, Math.max(0, k - 0.7) * 2);
+        col.set([t.r, t.g, t.b], i * 3);
+      }
+      g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+      g.computeVertexNormals();
+      m.add(g, null);
+    }
+    const bm = own(new THREE.Mesh(m.build(), VCOL));
+    bm.castShadow = bm.receiveShadow = true;
+    world.add(bm);
   }
 
   // Snowy hillside with the groomed run down the middle.
@@ -1417,7 +1646,7 @@ function buildLevel(cfg) {
 // ============================================================
 const state = {
   mode: 'title',            // 'title' | 'playing' | 'end'
-  lane: 1, z: 0, speed: 0, hitX: 1, recoil: 0, air: false, airY: 0, airV: 0,
+  lane: 1, z: 0, speed: 0, hitX: 1, recoil: 0, air: false, airY: 0, airV: 0, airTime: 0, landed: 0,
   score: 0, collected: 0, streak: 0, bestStreak: 0,
   knock: 0, time: 0, hintStep: 0, coast: 0, camY: null,
 };
@@ -1852,23 +2081,37 @@ function update(dt) {
   const prevZ = state.z;
   state.z += dz;
   const ground = heightAt(state.z);
-  // Snow ramps lift you up their slope; off the lip you fly, then land.
-  const lift = rampLift(state.z);
+  // Snow ramps and bumps lift you up their slope; off the top you fly, then land.
+  const lift = rampLift(state.z) + bumpLift(state.z);
   if (!state.air && playing) {
     const r = ramps.find((rp) => prevZ >= rp.z && state.z < rp.z);
+    const b = !r && speed > 3 && bumps.find((bp) => prevZ >= bp.z && state.z < bp.z);
     if (r) {
-      Object.assign(state, { air: true, airY: heightAt(r.z) + RAMP_H, airV: LAUNCH_V });
+      Object.assign(state, { air: true, airY: heightAt(r.z) + RAMP_H, airV: LAUNCH_V, airTime: 0 });
       sfx.jump();
       emit(new THREE.Vector3(sledge.position.x, state.airY, state.z), { n: 10, speed: 2, up: 1, size: 0.6, color: 0xffffff, additive: false, alpha: 0.8 });
+    } else if (b) {
+      // Off the top of a bump: a hop, higher the faster you're going.
+      Object.assign(state, { air: true, airY: ground + lift, airV: Math.min(BUMP_MAX_V, 1 + speed * b.h * 0.6), airTime: 0 });
+      emit(new THREE.Vector3(sledge.position.x, state.airY, state.z), { n: b.big ? 8 : 4, speed: 1.5, up: 0.8, size: 0.5, color: 0xffffff, additive: false, alpha: 0.75 });
+      if (b.big) {
+        sfx.jump();
+        state.score += 5;
+        updateHud();
+        popup('Big air! +5', sledge.position.clone().add(new THREE.Vector3(0, 2.2, 0)), 'perfect');
+      } else sfx.hop();
     }
   }
   if (state.air) {
+    state.airTime += dt;
     state.airV -= AIR_G * dt;
     state.airY += state.airV * dt;
-    if (state.airY <= ground) {
+    if (state.airY <= ground + lift) {
       state.air = false;
-      sfx.land();
-      emit(new THREE.Vector3(sledge.position.x, ground + 0.1, state.z), { n: 16, speed: 3, up: 0.8, size: 0.7, color: 0xffffff, additive: false, alpha: 0.85 });
+      state.landed = Math.min(1, state.airTime * 1.6);     // how hard you came down, for the rider's bounce
+      if (state.airTime > 0.3) sfx.land(); else sfx.thud();
+      emit(new THREE.Vector3(sledge.position.x, ground + lift + 0.1, state.z),
+        { n: state.airTime > 0.3 ? 16 : 7, speed: 3, up: 0.8, size: 0.7, color: 0xffffff, additive: false, alpha: 0.85 });
     }
   }
   const sledgeY = state.air ? state.airY : ground + lift;
@@ -1883,7 +2126,11 @@ function update(dt) {
   rider.rotation.z = (sledge.position.x - tx) * 0.1;
   // Nose down the slope, over every bump; up the ramp, then pitching over in the air.
   sledge.rotation.x = state.air ? THREE.MathUtils.clamp(Math.atan2(state.airV, 14), -0.6, 0.35)
-    : lift > 0 ? Math.atan2(RAMP_H, RAMP_L) : tiltAt(state.z);
+    : rampLift(state.z) > 0 ? Math.atan2(RAMP_H, RAMP_L) : tiltAt(state.z) + Math.atan(bumpRise(state.z));
+
+  state.landed = Math.max(0, state.landed - dt * 2.5);
+  state.airLook = (state.airLook || 0) + ((state.air && state.airTime > 0.12 ? 1 : 0) - (state.airLook || 0)) * Math.min(1, dt * 8);
+  animateRider(dt, { speed, air: state.airLook, knock: state.knock / KNOCK_TIME, landed: state.landed, time: state.time });
 
   // Camera: behind and above, drifting a little toward the sledge's lane. It
   // keeps a nearly level gaze (only slightly down), so the run ahead visibly
@@ -2039,7 +2286,7 @@ placeSledge();
 frame();
 
 // Handy for debugging in the console.
-window.__game = { state, get obstacles() { return obstacles; }, get flakes() { return flakes; }, get animals() { return animals; }, get ramps() { return ramps; }, get rabbits() { return rabbits; }, levelAt, get level() { return levelIdx; }, LEVELS, tilt, steerAngle, onTilt, startGame, setSpeed, showTitle, update, render: () => renderer.render(scene, camera), info: () => ({ ...renderer.info.render }) };
+window.__game = { state, get obstacles() { return obstacles; }, get flakes() { return flakes; }, get animals() { return animals; }, get ramps() { return ramps; }, get bumps() { return bumps; }, get rabbits() { return rabbits; }, levelAt, get level() { return levelIdx; }, LEVELS, tilt, steerAngle, onTilt, startGame, setSpeed, showTitle, update, render: () => renderer.render(scene, camera), info: () => ({ ...renderer.info.render }) };
   </script>
 </body>
 </html>

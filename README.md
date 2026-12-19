@@ -2,7 +2,7 @@
 
 A snowy sledging game for 8–12 year olds. You whizz down a hill on a wooden sledge at night, steering between three lanes to grab snowflakes and dodge rocks, logs, trees and animals. It's built for phones but works on desktop too.
 
-There are five runs, from a gentle practice hill to a big mountain with ramps to jump off. The models are still simple placeholders.
+There are five runs, from a gentle practice hill to a big mountain with ramps to jump off. Every run has snow bumps to hop over.
 
 ## Play
 
@@ -30,6 +30,7 @@ On phones and tablets a **Tilt to steer** switch appears on the start screen. Sw
 
 - Snowflake: 10 points
 - Snowflakes in a row raise a multiplier, up to ×4. Missing one, or bumping into something, resets it
+- Big snow bump: 5 points for the air
 - Bumping into anything knocks you back up the hill for a moment, shoves you sideways into a clear lane, and slows you right down for a second
 - At the bottom of the hill you get 0–3 stars, based on how many snowflakes you caught (40%, 70% and 90%)
 
@@ -56,6 +57,7 @@ The runs live in the `LEVELS` table in `index.html`. Anything a run doesn't set 
 - `forest`: 0 to 1, how thick the trees are beside the run and how often snow drops off them
 - `animals`, `deerShare` and `rabbits`: how many gaps between rows have a bear or deer crossing, how many of those are deer, and rabbits per 100 units or so
 - `ramps`: how many snow ramps there are
+- `bumps` and `bigBumps`: the share of gaps between rows that get snow bumps, and how many of those are one big bump instead of a set of small ones
 - `flakeGroups`, `lampGap`, `speedMul` and `lengthMul`
 - `sky`, `fog`, `ambient` (how bright the soft sky light is) and snowfall
 - `skyEnd`: a sky to fade to by the bottom of the run
@@ -78,11 +80,13 @@ Everything is in `index.html`: plain HTML, CSS and JavaScript, using three.js fo
 - **The hill** is a long ground mesh that drops as you go (`heightAt(z)`), with a groomed run down the middle and snowy banks rising either side. Long waves make steeper and gentler stretches and short ones add little bumps, but it never goes uphill. The sledge tilts to match the slope under it.
 - **The camera** follows behind and above the sledge but keeps a nearly level gaze, so the run ahead visibly drops away below the horizon. It widens its view a little on the fast stretches.
 - **The backdrop** (`backdrop`) is a ring of mountains and a lit village in the valley far below. Like the sky, it travels with the camera so it reads as very far away, and the valley creeps up as you near the bottom. Red and blue posts along the edges of the run and closely spaced lamps show your speed.
-- **Models** are built in code from simple shapes, so there are no image or model files. The sledge and rider are a placeholder. Trees, lamps, snowmen and drifts are merged into single meshes and instanced, which keeps draw calls low on phones. Trees far behind or ahead aren't drawn.
+- **Models** are built in code from simple shapes, so there are no image or model files.
+- **The rider** is a kid in a striped bobble hat, puffy quilted jacket with a hood, stripy scarf, mittens and snow boots. Their body is one merged mesh; the arms, pompom and scarf ends are separate so they can move (`animateRider`). The scarf ends flap faster the quicker you go, the pompom springs about, the arms shoot up in the air on a jump and flail after a bump, and the rope follows the mittens. Trees, lamps, snowmen and drifts are merged into single meshes and instanced, which keeps draw calls low on phones. Trees far behind or ahead aren't drawn.
 - **Obstacles** (rocks, logs, stumps and trees) are laid out in rows that never block all three lanes. Groups of three snowflakes sit between rows, in a lane that's clear at the next row. Each kind of obstacle is one instanced mesh.
 - **Animals** cross in gaps between rows that have no snowflakes. Each kind (bear, deer) is one instanced mesh, and only the ones near you are moved each frame. After a bump an animal hops and won't bump you again for a moment.
 - **Ramps** are planned when the run is built: the game works out each jump's flight at your speed, puts two obstacles under the middle of it and three snowflakes along it. You can't hit anything while you're well off the ground.
-- **Bumps** push the sledge back and into the nearest clear lane, so you can see what happened. Hitting an animal pushes you away from it.
+- **Snow bumps** (`BUMPS`) are smooth humps right across the run, in gaps between rows where no animal crosses. Small ones come in sets of up to three; big ones are taller and give proper air. Going over the top makes the sledge hop, higher the faster you're going (up to `BUMP_MAX_V`). Hops off small bumps never go high enough to clear an obstacle, and every bump is placed so you land before the next row. A bluish dip round the foot of each bump shows where they are at night. All the bumps in a run are one mesh.
+- **Knocks** push the sledge back and into the nearest clear lane, so you can see what happened. Hitting an animal pushes you away from it.
 - **Effects** come from small shaders: the sky with its northern lights and snow glints. Soft shadows under things and pools of lamplight are cheap textured decals.
 - **Sound effects** are synthesised with the Web Audio API.
 - **Stars, best scores, and the last speed and run you picked** are saved in the browser's `localStorage` (keys start with `sledgerun.`).
